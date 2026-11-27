@@ -18,6 +18,7 @@ import { CameraScanner } from "./CameraScanner";
 import { BorrowerLookup } from "./BorrowerLookup";
 import { IDCard, type IDCardPatron } from "./IDCard";
 import { ExamSheetsPage } from "./ExamSheetsPage";
+import { PaginationControls } from "./PaginationControls";
 import { LandingPage } from "./LandingPage";
 import { ResourceCover } from "./ResourceCover";
 import { DatePickerInput, ethiopianDateToGregorian, formatEthiopianDate, gregorianDateToEthiopian, todayEthiopianDate } from "./EthiopianDateInput";
@@ -336,12 +337,15 @@ function MediaPreviewDialog({ preview, onClose, t }: {
   </div>;
 }
 
-function NotificationsPage({ records, stats, loading, online, t, onNavigate }: {
+function NotificationsPage({ records, stats, loading, online, clearedIds, onClear, t, onNavigate }: {
   records: ActivityAudit[]; stats: Stats; loading: boolean; online: boolean;
+  clearedIds: string[]; onClear: (ids: string[]) => void;
   t: (key: string) => string; onNavigate: (page: Page) => void;
 }) {
   const [filter, setFilter] = useState("ALL");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const normalizedSearch = search.trim().toLowerCase();
   const auditEntries = records.map((record) => {
     let details: Record<string, unknown> = {};
@@ -383,7 +387,7 @@ function NotificationsPage({ records, stats, loading, online, t, onNavigate }: {
   });
   const systemEntries = [
     ...(stats.overdueBooks > 0 ? [{
-      id: "system-overdue",
+      id: `system-overdue-${stats.overdueBooks}`,
       category: "system",
       title: t("overdue"),
       description: t("overdueAlert").replace("{{count}}", String(stats.overdueBooks)),
@@ -401,9 +405,14 @@ function NotificationsPage({ records, stats, loading, online, t, onNavigate }: {
       searchText: `${t("offlineStatus")} ${t("notifications")}`.toLowerCase(),
     }] : []),
   ];
-  const entries = [...systemEntries, ...auditEntries]
+  const allEntries = [...systemEntries, ...auditEntries];
+  const entries = allEntries
+    .filter((entry) => !clearedIds.includes(entry.id))
     .filter((entry) => filter === "ALL" || entry.category === filter)
     .filter((entry) => !normalizedSearch || `${entry.title} ${entry.description} ${entry.searchText}`.toLowerCase().includes(normalizedSearch));
+  const pageCount = Math.max(1, Math.ceil(entries.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageEntries = entries.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const filters = [["ALL", "all"], ["borrowing", "borrowBooks"], ["teacherBorrowing", "teacherBorrowing"], ["collection", "collectionActivity"], ["reservations", "reservationQueue"], ["system", "systemAlerts"]] as const;
 
   return <section className="notifications-page">
@@ -411,12 +420,16 @@ function NotificationsPage({ records, stats, loading, online, t, onNavigate }: {
     <div className="notification-tools">
       <div className="notification-filters" role="group" aria-label={t("filterNotifications")}>
         {filters.map(([value, label]) => <button key={value} type="button" className={`button ${filter === value ? "active" : ""}`}
-          aria-pressed={filter === value} onClick={() => setFilter(value)}>{t(label)}</button>)}
+          aria-pressed={filter === value} onClick={() => { setFilter(value); setPage(1); }}>{t(label)}</button>)}
       </div>
-      <label className="notification-search"><Search size={14} /><input aria-label={t("search")} placeholder={t("search")} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+      <label className="notification-search"><Search size={14} /><input aria-label={t("search")} placeholder={t("search")} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} /></label>
+      <button type="button" className="button button-danger" disabled={!allEntries.some((entry) => !clearedIds.includes(entry.id))}
+        onClick={() => {
+          if (window.confirm(t("confirmClearNotifications"))) onClear(allEntries.map((entry) => entry.id));
+        }}><Trash2 size={13} />{t("clearNotifications")}</button>
     </div>
     {loading ? <div className="panel loading-state">{t("loading")}</div>
-      : entries.length ? <div className="notification-feed">{entries.map((entry) => {
+      : entries.length ? <div className="notification-feed">{pageEntries.map((entry) => {
         const Icon = entry.icon;
         const categoryLabel = filters.find(([value]) => value === entry.category)?.[1] || "systemAlerts";
         return <article className={`panel notification-card notification-${entry.category}`} key={entry.id}>
@@ -427,6 +440,8 @@ function NotificationsPage({ records, stats, loading, online, t, onNavigate }: {
         </article>;
       })}</div>
         : <div className="panel empty-state">{normalizedSearch ? t("noMatchingNotifications") : t("noNotifications")}</div>}
+    {!loading && <PaginationControls total={entries.length} page={currentPage} pageSize={pageSize}
+      onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} t={t} />}
   </section>;
 }
 
@@ -910,7 +925,7 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
 
 function App() {
   const { t } = useTranslation();
-  const { settings: librarySettings, setSettings: setLibrarySettings, language, setLanguage, saveSettings, changeAdminPassword } = useSettings();
+  const { settings: librarySettings, setSettings: setLibrarySettings, setLanguage, saveSettings, changeAdminPassword } = useSettings();
   const [token, setToken] = useState(() => localStorage.getItem("library-token"));
   const [currentUser, setCurrentUser] = useState<Account | null>(savedAccount);
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem("library-theme") === "dark");
@@ -919,9 +934,13 @@ function App() {
   const [activeTenantId, setActiveTenantId] = useState(() => localStorage.getItem("library-active-tenant"));
   const [page, setPage] = useState<Page>("dashboard");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("library-sidebar-collapsed") === "true");
   const [records, setRecords] = useState<Row[]>([]);
   const [activityRecords, setActivityRecords] = useState<ActivityAudit[]>([]);
+  const notificationStorageKey = `library-admin-notifications-cleared:${activeTenantId || currentUser?.tenantId || "default"}:${currentUser?.id || "anonymous"}`;
+  const [clearedNotificationIds, setClearedNotificationIds] = useState<string[]>([]);
   const [online, setOnline] = useState(navigator.onLine);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [mediaPreview, setMediaPreview] = useState<{ title: string; type: string; url: string; videoId?: string } | null>(null);
@@ -945,6 +964,33 @@ function App() {
   const [success, setSuccess] = useState("");
   const [scannerMode, setScannerMode] = useState<"issue" | "return" | null>(null);
   const loadSequence = useRef(0);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(notificationStorageKey);
+      const parsed: unknown = saved ? JSON.parse(saved) : [];
+      setClearedNotificationIds(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : []);
+    } catch (cause) {
+      console.warn("Unable to load saved notification clear state.", cause);
+      setClearedNotificationIds([]);
+    }
+  }, [notificationStorageKey]);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const closeMenu = (event: PointerEvent) => {
+      if (event.target instanceof Node && !profileMenuRef.current?.contains(event.target)) setProfileMenuOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setProfileMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", closeMenu);
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeMenu);
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [profileMenuOpen]);
 
   useEffect(() => {
     const tenantAdminActive = Boolean(token && currentUser && (
@@ -1232,7 +1278,19 @@ function App() {
 
   if (currentUser.role === "MEMBER") return <SelfServicePortal user={currentUser} libraryName={librarySettings.libraryName} logoUrl={librarySettings.logoUrl} darkMode={darkMode} onToggleTheme={() => setDarkMode((enabled) => !enabled)} onSignOut={signOut} />;
 
-  const changeLanguage = () => { void setLanguage(language === "en" ? "am" : "en"); };
+  const changeAdminLanguage = (nextLanguage: "en" | "am" | "om") => {
+    if (nextLanguage === "om") void i18n.changeLanguage(nextLanguage);
+    else void setLanguage(nextLanguage);
+  };
+  const clearNotifications = (ids: string[]) => {
+    const nextIds = [...new Set([...clearedNotificationIds, ...ids])];
+    try {
+      localStorage.setItem(notificationStorageKey, JSON.stringify(nextIds));
+      setClearedNotificationIds(nextIds);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("notificationClearSaveFailed"));
+    }
+  };
   const selectedItem = navItems.find((item) => item.page === page);
 
   function startCreate() {
@@ -1904,10 +1962,38 @@ function App() {
         </div>
         <div className="topbar-right">
           {page !== "notifications" && <label className="search-top"><Search size={14} /><input aria-label={t("search")} placeholder={t("search")} value={query} onChange={(event) => setQuery(event.target.value)} /></label>}
-          <button className={`icon-button ${page === "notifications" ? "active" : ""}`} aria-label={t("notifications")} title={t("notifications")} onClick={() => { setPage("notifications"); setMenuOpen(false); setQuery(""); setStatusFilter("ALL"); setMediaCategoryFilter("ALL"); }}><Bell size={15} />{stats?.overdueBooks ? <span className="notify-dot" /> : null}</button>
+          <button className={`icon-button ${page === "notifications" ? "active" : ""}`} aria-label={t("notifications")} title={t("notifications")} onClick={() => { setPage("notifications"); setMenuOpen(false); setQuery(""); setStatusFilter("ALL"); setMediaCategoryFilter("ALL"); }}><Bell size={15} />{stats?.overdueBooks && !clearedNotificationIds.includes(`system-overdue-${stats.overdueBooks}`) ? <span className="notify-dot" /> : null}</button>
           <InstallAppControl t={t} />
-          <ThemeButton darkMode={darkMode} onToggle={() => setDarkMode((enabled) => !enabled)} />
-          <button className="lang-button" aria-label={t("language")} title={t("language")} onClick={changeLanguage}><Languages size={13} /><span>{i18n.language === "en" ? "EN" : "አማ"}</span><ChevronDown size={12} /></button>
+          <div className="portal-profile-menu admin-profile-menu" ref={profileMenuRef}>
+            <button type="button" className="portal-profile-trigger" aria-haspopup="menu" aria-expanded={profileMenuOpen}
+              onClick={() => setProfileMenuOpen((open) => !open)}>
+              <span className="portal-profile-avatar">{(currentUser?.name || t("admin")).split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span>
+              <span className="admin-profile-name">{currentUser?.name || t("admin")}</span><ChevronDown size={13} className={profileMenuOpen ? "is-open" : ""} />
+            </button>
+            {profileMenuOpen && <div className="portal-profile-dropdown admin-profile-dropdown" role="menu">
+              <div className="portal-profile-summary">
+                <span className="portal-profile-avatar">{(currentUser?.name || t("admin")).split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span>
+                <span><strong>{currentUser?.name || t("admin")}</strong><small>{t(currentUser?.role === "ADMIN" ? "schoolAdminRole" : currentUser?.role === "LIBRARIAN" ? "librarianRole" : "admin")}</small></span>
+              </div>
+              <div className="portal-profile-section">
+                <div className="portal-profile-setting">
+                  <span><Moon size={15} />{t("appearance")}</span>
+                  <button type="button" role="menuitem" className="portal-setting-toggle" aria-label={t(darkMode ? "lightMode" : "darkMode")}
+                    onClick={() => setDarkMode((enabled) => !enabled)}>{darkMode ? <Sun size={14} /> : <Moon size={14} />}<span>{t(darkMode ? "lightMode" : "darkMode")}</span></button>
+                </div>
+                <div className="portal-language-setting">
+                  <span className="portal-profile-section-label"><Languages size={14} />{t("language")}</span>
+                  <div className="portal-language-options" role="group" aria-label={t("language")}>
+                    {(["en", "am", "om"] as const).map((code) => <button key={code} type="button" aria-pressed={i18n.language.split("-")[0] === code}
+                      className={i18n.language.split("-")[0] === code ? "active" : ""} onClick={() => changeAdminLanguage(code)}>
+                      {t(code === "en" ? "english" : code === "am" ? "amharic" : "afaanOromo")}
+                    </button>)}
+                  </div>
+                </div>
+              </div>
+              <button type="button" role="menuitem" className="portal-profile-item portal-signout-item" onClick={signOut}><LogOut size={15} /><span>{t("signOut")}</span></button>
+            </div>}
+          </div>
         </div>
       </header>
       <div className="page-content">
@@ -1917,7 +2003,8 @@ function App() {
         <PageErrorBoundary key={page} t={t}>
         <div className="page-transition">
         {page === "dashboard" && <Dashboard stats={stats} loading={loading} libraryName={librarySettings.libraryName} t={t} onNavigate={setPage} />}
-        {page === "notifications" && <NotificationsPage records={activityRecords} stats={stats} loading={loading} online={online} t={t} onNavigate={setPage} />}
+        {page === "notifications" && <NotificationsPage records={activityRecords} stats={stats} loading={loading} online={online}
+          clearedIds={clearedNotificationIds} onClear={clearNotifications} t={t} onNavigate={setPage} />}
         {page === "reports" && <Reports stats={stats} loading={loading} libraryName={librarySettings.libraryName} t={t} />}
         {page === "idCards" && <IDCardsPage records={records} loading={loading} query={query} setQuery={setQuery}
           libraryName={librarySettings.libraryName} logoUrl={librarySettings.logoUrl} t={t} />}
@@ -2072,6 +2159,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("library-sidebar-collapsed") === "true");
   const notificationReadStorageKey = `library-portal-notifications-read:${user.tenantId || "default"}:${user.id}`;
+  const notificationClearStorageKey = `library-portal-notifications-cleared:${user.tenantId || "default"}:${user.id}`;
   const [readNotificationIds, setReadNotificationIds] = useState<Set<string>>(() => {
     try {
       const stored = localStorage.getItem(notificationReadStorageKey);
@@ -2080,6 +2168,17 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       return Array.isArray(parsed) ? new Set(parsed.filter((id): id is string => typeof id === "string")) : new Set();
     } catch (cause) {
       console.warn("Unable to load saved notification read state.", cause);
+      return new Set();
+    }
+  });
+  const [clearedPortalNotificationIds, setClearedPortalNotificationIds] = useState<Set<string>>(() => {
+    try {
+      const stored = localStorage.getItem(notificationClearStorageKey);
+      if (!stored) return new Set();
+      const parsed: unknown = JSON.parse(stored);
+      return Array.isArray(parsed) ? new Set(parsed.filter((id): id is string => typeof id === "string")) : new Set();
+    } catch (cause) {
+      console.warn("Unable to load saved notification clear state.", cause);
       return new Set();
     }
   });
@@ -2096,6 +2195,12 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   const [pdfCategoryFilter, setPdfCategoryFilter] = useState("ALL");
   const [videoGradeFilter, setVideoGradeFilter] = useState("ALL");
   const [portalViewMode, setPortalViewMode] = useState<ViewMode>("grid");
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [catalogPageSize, setCatalogPageSize] = useState(10);
+  const [reservationPage, setReservationPage] = useState(1);
+  const [reservationPageSize, setReservationPageSize] = useState(10);
+  const [notificationPage, setNotificationPage] = useState(1);
+  const [notificationPageSize, setNotificationPageSize] = useState(10);
   const [loading, setLoading] = useState({ catalog: true, loans: true, reservations: true, media: true });
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -2221,6 +2326,9 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   const categoryFilteredCatalogItems = bookCategoryFilter === "ALL"
     ? filteredCatalogItems
     : filteredCatalogItems.filter((item) => item.catalogType === "BOOK" && toText(item.category).trim() === bookCategoryFilter);
+  const catalogPageCount = Math.max(1, Math.ceil(categoryFilteredCatalogItems.length / catalogPageSize));
+  const currentCatalogPage = Math.min(catalogPage, catalogPageCount);
+  const pageCatalogItems = categoryFilteredCatalogItems.slice((currentCatalogPage - 1) * catalogPageSize, currentCatalogPage * catalogPageSize);
   const allDigitalMediaItems: Row[] = [
     ...books.flatMap((book): Row[] => {
       const fileUrl = normalizeDirectPdfUrl(book.filePath, book.url, book.secure_url);
@@ -2255,6 +2363,18 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     }).map((item) => ({ id: `resource-${item.key || item.id}`, title: t("newResource"), description: toText(item.title), kind: "resource" })),
   ];
   const unreadPortalNotifications = portalNotifications.filter((notification) => !readNotificationIds.has(notification.id));
+  const visiblePortalNotifications = portalNotifications.filter((notification) => !clearedPortalNotificationIds.has(notification.id));
+  const notificationPageCount = Math.max(1, Math.ceil(visiblePortalNotifications.length / notificationPageSize));
+  const currentNotificationPage = Math.min(notificationPage, notificationPageCount);
+  const pagePortalNotifications = visiblePortalNotifications.slice((currentNotificationPage - 1) * notificationPageSize, currentNotificationPage * notificationPageSize);
+  const reservationPageCount = Math.max(1, Math.ceil(reservations.length / reservationPageSize));
+  const currentReservationPage = Math.min(reservationPage, reservationPageCount);
+  const pageReservations = reservations.slice((currentReservationPage - 1) * reservationPageSize, currentReservationPage * reservationPageSize);
+
+  useEffect(() => {
+    setCatalogPage(1);
+  }, [query, catalogTypeFilter, bookCategoryFilter]);
+  useEffect(() => setReservationPage(1), [reservations]);
 
   function markPortalNotificationsRead() {
     if (!unreadPortalNotifications.length) return;
@@ -2266,6 +2386,21 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     } catch (cause) {
       console.warn("Unable to save notification read state.", cause);
       setError(t("notificationReadSaveFailed"));
+    }
+  }
+
+  function clearPortalNotifications() {
+    if (!window.confirm(t("confirmClearNotifications"))) return;
+    const nextClearedIds = new Set([...clearedPortalNotificationIds, ...visiblePortalNotifications.map((item) => item.id)]);
+    const nextReadIds = new Set([...readNotificationIds, ...visiblePortalNotifications.map((item) => item.id)]);
+    try {
+      localStorage.setItem(notificationClearStorageKey, JSON.stringify([...nextClearedIds]));
+      localStorage.setItem(notificationReadStorageKey, JSON.stringify([...nextReadIds]));
+      setClearedPortalNotificationIds(nextClearedIds);
+      setReadNotificationIds(nextReadIds);
+    } catch (cause) {
+      console.warn("Unable to save notification clear state.", cause);
+      setError(t("notificationClearSaveFailed"));
     }
   }
 
@@ -2495,8 +2630,8 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
             <section className="panel portal-stat"><div className="stat-label">{t("fineBalance")}</div><strong>{loading.loans ? "…" : formatMoney(currentFine, t("ethiopianBirr"))}</strong></section>
             <section className="panel portal-stat"><div className="stat-label">{t("borrowingHistory")}</div><strong>{loading.loans ? "…" : loanHistory.length}</strong></section>
           </div>
-          <PortalLoanTable loans={activeLoans.slice(0, 5)} loading={loading.loans} emptyLabel={t("noActiveLoans")} t={t} />
-          <PortalMediaSection media={media.slice(0, 4)} loading={loading.media} onOpen={openMedia} t={t} />
+          <PortalLoanTable loans={activeLoans} loading={loading.loans} emptyLabel={t("noActiveLoans")} t={t} />
+          <PortalMediaSection media={media} loading={loading.media} onOpen={openMedia} t={t} />
         </>}
         {tab === "catalog" && <>
           <section className="panel portal-search-panel"><label className="table-search"><Search size={14} /><input aria-label={t("searchCatalog")} placeholder={t("searchCatalog")} value={query} onChange={(event) => setQuery(event.target.value)} /></label><select aria-label={t("filterCatalogType")} className="select-control" value={catalogTypeFilter} onChange={(event) => {
@@ -2505,7 +2640,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
           }}><option value="ALL">{t("allItems")}</option><option value="BOOK">{t("booksOnly")}</option><option value="EXAM_SHEET">{t("examSheetsOnly")}</option></select><select aria-label={t("filterByCategory")} className="select-control" value={bookCategoryFilter} onChange={(event) => setBookCategoryFilter(event.target.value)}>
             <option value="ALL">{t("allCategories")}</option>{bookCategories.map((category) => <option key={category} value={category}>{category}</option>)}
           </select><span>{categoryFilteredCatalogItems.length} {t("catalogItems").toLowerCase()}</span><ViewModeToggle mode={portalViewMode} onChange={setPortalViewMode} t={t} /></section>
-          {loading.catalog ? <div className="loading-state">{t("loading")}</div> : categoryFilteredCatalogItems.length ? <div className={`portal-book-grid ${portalViewMode === "list" ? "is-list" : ""}`}>{categoryFilteredCatalogItems.map((item) => {
+          {loading.catalog ? <div className="loading-state">{t("loading")}</div> : categoryFilteredCatalogItems.length ? <div className={`portal-book-grid ${portalViewMode === "list" ? "is-list" : ""}`}>{pageCatalogItems.map((item) => {
             const isBook = item.catalogType === "BOOK";
             const activeRequest = activeReservations.find((reservation) =>
               isBook ? reservation.bookId === item.id : reservation.examSheetId === item.id);
@@ -2526,6 +2661,8 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
               </button>
             </article>;
           })}</div> : <div className="panel empty-state">{t("noCatalogItems")}</div>}
+          {!loading.catalog && <PaginationControls total={categoryFilteredCatalogItems.length} page={currentCatalogPage} pageSize={catalogPageSize}
+            onPageChange={setCatalogPage} onPageSizeChange={(size) => { setCatalogPageSize(size); setCatalogPage(1); }} t={t} />}
           <PortalMediaSection media={media} loading={loading.media} onOpen={openMedia} t={t} />
         </>}
         {tab === "digitalMedia" && <>
@@ -2555,10 +2692,15 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         </>}
         {tab === "notifications" && <section className="portal-notifications" aria-label={t("notifications")}>
           <div className="page-heading"><div><div className="eyebrow">{t(user.patronType === "TEACHER" ? "teacherPortal" : "studentPortal")}</div><h2 className="page-title">{t("notifications")}</h2><p className="page-description">{t("portalNotificationsDescription")}</p></div></div>
-          {portalNotifications.length ? <div className="portal-notification-feed">{portalNotifications.map((notification) => <article className={`portal-notification-card ${notification.kind}`} key={notification.id}>
+          <div className="page-heading portal-notification-actions"><span>{visiblePortalNotifications.length} {t("notifications").toLowerCase()}</span>
+            <button type="button" className="button button-danger" disabled={!visiblePortalNotifications.length} onClick={clearPortalNotifications}><Trash2 size={13} />{t("clearNotifications")}</button>
+          </div>
+          {visiblePortalNotifications.length ? <div className="portal-notification-feed">{pagePortalNotifications.map((notification) => <article className={`portal-notification-card ${notification.kind}`} key={notification.id}>
             <span className="portal-notification-icon">{notification.kind === "alert" ? <CircleAlert size={17} /> : notification.kind === "loan" ? <Clock3 size={17} /> : <Activity size={17} />}</span>
             <div><h3>{notification.title}</h3><p>{notification.description}</p></div>
           </article>)}</div> : <div className="panel empty-state">{t("noNotifications")}</div>}
+          <PaginationControls total={visiblePortalNotifications.length} page={currentNotificationPage} pageSize={notificationPageSize}
+            onPageChange={setNotificationPage} onPageSizeChange={(size) => { setNotificationPageSize(size); setNotificationPage(1); }} t={t} />
         </section>}
         {tab === "loans" && <div className="portal-loans-stack">
           <PortalLoanTable loans={activeLoans} loading={loading.loans} emptyLabel={t("noActiveLoans")} t={t} />
@@ -2567,11 +2709,13 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         {tab === "reservations" && <section className="panel">
           <div className="panel-head"><div><div className="panel-title">{t("myReservations")}</div><div className="panel-subtitle">{t("reservationHelp")}</div></div></div>
           {loading.reservations ? <div className="loading-state">{t("loading")}</div> : reservations.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>{t("id")}</th><th>{t("title")}</th><th>{t("author")}</th><th>{t("date")}</th><th>{t("status")}</th><th>{t("actions")}</th></tr></thead><tbody>
-            {reservations.map((reservation) => {
+            {pageReservations.map((reservation) => {
               const item = reservation.book || reservation.examSheet;
               return <tr key={reservation.id}><td>{reservation.id}</td><td>{toText(item?.title)}</td><td>{toText(reservation.book?.author || reservation.examSheet?.subject)}</td><td>{toText(reservation.requestedAt).slice(0, 10)}</td><td><Status value={reservation.status} t={t} /></td><td>{activeReservations.some((active) => active.id === reservation.id) && <button className="button" disabled={busyReservation === reservation.id} onClick={() => void cancelReservation(reservation.id)}>{t("cancelReservation")}</button>}</td></tr>;
             })}
           </tbody></table></div> : <div className="empty-state">{t("noReservations")}</div>}
+          {!loading.reservations && <PaginationControls total={reservations.length} page={currentReservationPage} pageSize={reservationPageSize}
+            onPageChange={setReservationPage} onPageSizeChange={(size) => { setReservationPageSize(size); setReservationPage(1); }} t={t} />}
         </section>}
       </div>
       {t("footerNotice") && <footer className="app-footer">{t("footerNotice")}</footer>}
@@ -2619,11 +2763,19 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
 function PortalLoanTable({ loans, loading, emptyLabel, history = false, t }: {
   loans: Row[]; loading: boolean; emptyLabel: string; history?: boolean; t: (key: string) => string;
 }) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const pageCount = Math.max(1, Math.ceil(loans.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageLoans = loans.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  useEffect(() => setPage(1), [loans.length]);
   return <section className="panel portal-loan-panel">
     <div className="panel-head"><div><div className="panel-title">{t(history ? "borrowingHistory" : "activeLoans")}</div><div className="panel-subtitle">{t(history ? "pastTransactions" : "myBorrowedBooks")}</div></div></div>
     {loading ? <div className="loading-state">{t("loading")}</div> : loans.length ? <div className="table-wrap"><table className="data-table portal-loan-table"><thead><tr><th>{t("id")}</th><th>{t("title")}</th><th>{t("author")}</th><th>{t("issuedAt")}</th><th>{history ? t("returned") : t("dueDate")}</th><th>{t("status")}</th><th>{t("fineBalance")}</th></tr></thead><tbody>
-      {loans.map((loan) => <tr key={loan.id}><td>{toText(loan.loanItemId || loan.id)}</td><td>{toText(loan.title)}</td><td>{toText(loan.author)}</td><td>{toText(loan.issuedAt).slice(0, 10)}</td><td>{toText(history ? loan.returnedAt : loan.dueDate).slice(0, 10)}</td><td><Status value={toText(loan.status)} t={t} /></td><td>{formatMoney(loan.fineRemaining, t("ethiopianBirr"))}</td></tr>)}
+      {pageLoans.map((loan) => <tr key={loan.id}><td>{toText(loan.loanItemId || loan.id)}</td><td>{toText(loan.title)}</td><td>{toText(loan.author)}</td><td>{toText(loan.issuedAt).slice(0, 10)}</td><td>{toText(history ? loan.returnedAt : loan.dueDate).slice(0, 10)}</td><td><Status value={toText(loan.status)} t={t} /></td><td>{formatMoney(loan.fineRemaining, t("ethiopianBirr"))}</td></tr>)}
     </tbody></table></div> : <div className="empty-state">{emptyLabel}</div>}
+    {!loading && <PaginationControls total={loans.length} page={currentPage} pageSize={pageSize}
+      onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} t={t} />}
   </section>;
 }
 
@@ -2639,9 +2791,15 @@ function ViewModeToggle({ mode, onChange, t }: {
 function PortalMediaSection({ media, loading, onOpen, t, viewMode = "list" }: {
   media: Row[]; loading: boolean; onOpen: (record: Row) => void; t: (key: string) => string; viewMode?: ViewMode;
 }) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const pageCount = Math.max(1, Math.ceil(media.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageMedia = media.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  useEffect(() => setPage(1), [media.length]);
   return <section className="panel portal-media-panel">
     <div className="panel-head"><div><div className="panel-title">{t("digitalResources")}</div><div className="panel-subtitle">{t("digitalResourcesHelp")}</div></div></div>
-    {loading ? <div className="loading-state">{t("loading")}</div> : media.length ? <div className={`portal-media-grid ${viewMode === "grid" ? "is-grid" : "is-list"}`}>{media.map((item) => {
+    {loading ? <div className="loading-state">{t("loading")}</div> : media.length ? <div className={`portal-media-grid ${viewMode === "grid" ? "is-grid" : "is-list"}`}>{pageMedia.map((item) => {
       const videoId = youtubeVideoId(toText(item.filePath || item.url));
       const itemType = portalMediaType(item);
       return <article className={`portal-media-item ${videoId ? "has-video-thumbnail" : ""}`} key={toText(item.key) || item.id}
@@ -2666,6 +2824,8 @@ function PortalMediaSection({ media, loading, onOpen, t, viewMode = "list" }: {
         {videoId ? <span className="button">{t("previewMedia")}</span> : <button className="button" onClick={() => void onOpen(item)}>{itemType === "PDF" ? t("openFile") : t("previewMedia")}</button>}
       </article>;
     })}</div> : <div className="empty-state">{t("noDigitalResources")}</div>}
+    {!loading && <PaginationControls total={media.length} page={currentPage} pageSize={pageSize}
+      onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} t={t} />}
   </section>;
 }
 
@@ -2743,18 +2903,24 @@ function ReservationsPage({ records, loading, query, setQuery, busy, libraryName
   libraryName: string; t: (key: string) => string; onUpdate: (reservation: Row, status: "RESERVED" | "FULFILLED" | "CANCELLED") => void;
   onDelete: (reservation: Row) => void; onClearHistory: () => void;
 }) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const search = query.trim().toLowerCase();
   const visible = records.filter((reservation) => !search ||
     `${toText(reservation.patron?.name)} ${toText(reservation.book?.title || reservation.examSheet?.title)} ${reservation.status}`.toLowerCase().includes(search));
+  const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageReservations = visible.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  useEffect(() => setPage(1), [query]);
   return <>
     <div className="page-heading"><div><div className="eyebrow">{libraryName} · {t("adminSettings")}</div><h1 className="page-title">{t("reservationQueue")}</h1><p className="page-description">{t("reservationQueueHelp")}</p></div></div>
     <section className="panel">
-      <div className="toolbar"><div className="toolbar-group" style={{ flex: 1 }}><label className="table-search"><Search size={14} /><input aria-label={t("search")} placeholder={t("searchReservations")} value={query} onChange={(event) => setQuery(event.target.value)} /></label></div>
+      <div className="toolbar">      <div className="toolbar-group" style={{ flex: 1 }}><label className="table-search"><Search size={14} /><input aria-label={t("search")} placeholder={t("searchReservations")} value={query} onChange={(event) => { setPage(1); setQuery(event.target.value); }} /></label></div>
         <span className="reservation-count">{records.filter((item) => item.status === "REQUESTED" || item.status === "RESERVED").length} {t("activeReservations")}</span>
         <button className="button" disabled={busy} onClick={onClearHistory}><Trash2 size={13} />{t("clearHistory")}</button>
       </div>
       <div className="table-wrap"><table className="data-table reservation-table"><thead><tr><th>{t("id")}</th><th>{t("patron")}</th><th>{t("title")}</th><th>{t("requestDate")}</th><th>{t("status")}</th><th>{t("actions")}</th></tr></thead><tbody>
-        {loading ? <tr><td colSpan={6}><div className="loading-state">{t("loading")}</div></td></tr> : visible.length ? visible.map((reservation) => {
+        {loading ? <tr><td colSpan={6}><div className="loading-state">{t("loading")}</div></td></tr> : visible.length ? pageReservations.map((reservation) => {
           const active = reservation.status === "REQUESTED" || reservation.status === "RESERVED";
           const item = reservation.book || reservation.examSheet;
           return <tr key={reservation.id}><td>{reservation.id}</td><td>{toText(reservation.patron?.name) || "—"}</td><td>{toText(item?.title) || "—"}</td><td>{new Date(toText(reservation.requestedAt)).toLocaleDateString()}</td><td><Status value={reservation.status} t={t} /></td>
@@ -2766,6 +2932,8 @@ function ReservationsPage({ records, loading, query, setQuery, busy, libraryName
             </div></td></tr>;
         }) : <tr><td colSpan={6}><div className="empty-state">{query.trim() ? t("noMatchingReservations") : t("noReservations")}</div></td></tr>}
       </tbody></table></div>
+      <PaginationControls total={visible.length} page={currentPage} pageSize={pageSize}
+        onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} t={t} />
     </section>
   </>;
 }
@@ -2781,11 +2949,20 @@ function IDCardsPage({ records, loading, query, setQuery, libraryName, logoUrl, 
 }) {
   const [printTarget, setPrintTarget] = useState<string | "all" | "selected" | null>(null);
   const [memberTypeFilter, setMemberTypeFilter] = useState<"ALL" | IDCardPatron["type"]>("ALL");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const patrons = records.filter((record): record is Row & { type: IDCardPatron["type"] } =>
     record.type === "STUDENT" || record.type === "TEACHER");
   const visiblePatrons = patrons.filter((record) => memberTypeFilter === "ALL" || record.type === memberTypeFilter);
+  const pageCount = Math.max(1, Math.ceil(visiblePatrons.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pagePatrons = printTarget === "all" ? visiblePatrons
+    : printTarget === "selected" ? visiblePatrons.filter((record) => selectedIds.includes(record.id))
+      : visiblePatrons.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const allVisibleSelected = visiblePatrons.length > 0 && visiblePatrons.every((record) => selectedIds.includes(record.id));
+
+  useEffect(() => setPage(1), [query, memberTypeFilter]);
 
   useEffect(() => {
     const availableIds = new Set(patrons.map((record) => record.id));
@@ -2811,10 +2988,10 @@ function IDCardsPage({ records, loading, query, setQuery, libraryName, logoUrl, 
         <p className="page-description">{t("idCardsDescription")}</p>
       </div>
       <div className="heading-actions">
-        <label className="table-search"><Search size={14} /><input aria-label={t("search")} placeholder={t("search")} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+        <label className="table-search"><Search size={14} /><input aria-label={t("search")} placeholder={t("search")} value={query} onChange={(event) => { setPage(1); setQuery(event.target.value); }} /></label>
         <select aria-label={t("filterByMemberType")} className="select-control" value={memberTypeFilter} onChange={(event) => {
           const value = event.target.value;
-          if (value === "ALL" || value === "STUDENT" || value === "TEACHER") setMemberTypeFilter(value);
+          if (value === "ALL" || value === "STUDENT" || value === "TEACHER") { setMemberTypeFilter(value); setPage(1); }
         }}>
           <option value="ALL">{t("all")}</option><option value="STUDENT">{t("studentsOnly")}</option><option value="TEACHER">{t("teachersOnly")}</option>
         </select>
@@ -2836,7 +3013,7 @@ function IDCardsPage({ records, loading, query, setQuery, libraryName, logoUrl, 
     {loading ? <div className="panel loading-state">{t("loading")}</div> : patrons.length ? <>
       {visiblePatrons.length === 0 && <div className="panel empty-state">{t("noMatchingIdCards")}</div>}
       <div className="id-card-list">
-      {patrons.map((record) => {
+      {pagePatrons.map((record) => {
         const patron: IDCardPatron = {
           name: toText(record.name),
           memberCode: toText(record.memberCode || record.id),
@@ -2867,6 +3044,8 @@ function IDCardsPage({ records, loading, query, setQuery, libraryName, logoUrl, 
         </article>;
       })}
       </div>
+      {!printTarget && <PaginationControls total={visiblePatrons.length} page={currentPage} pageSize={pageSize}
+        onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} t={t} />}
     </> : <div className="panel empty-state">{t(query.trim() ? "noRecords" : "noIdCards")}</div>}
   </div>;
 }
@@ -2889,6 +3068,8 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
   const [patronLoansLoading, setPatronLoansLoading] = useState(false);
   const [idCardPatron, setIdCardPatron] = useState<IDCardPatron | null>(null);
   const [listingViewMode, setListingViewMode] = useState<ViewMode>(page === "media" ? "grid" : "list");
+  const [currentPageIndex, setCurrentPageIndex] = useState(1);
+  const [rowsPerPage, setRowsPerPage] = useState(10);
   const [youtubeVideoDialogOpen, setYoutubeVideoDialogOpen] = useState(false);
   const [youtubeTitle, setYoutubeTitle] = useState("");
   const [youtubeUrl, setYoutubeUrl] = useState("");
@@ -2911,7 +3092,16 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
 
   useEffect(() => {
     setListingViewMode(page === "media" ? "grid" : "list");
+    setCurrentPageIndex(1);
   }, [page]);
+
+  useEffect(() => {
+    setCurrentPageIndex(1);
+  }, [query, statusFilter, mediaCategoryFilter]);
+
+  const pageCount = Math.max(1, Math.ceil(records.length / rowsPerPage));
+  const safePageIndex = Math.min(currentPageIndex, pageCount);
+  const pageRecords = records.slice((safePageIndex - 1) * rowsPerPage, safePageIndex * rowsPerPage);
 
   useEffect(() => {
     if (!isBorrowerSelectionPage) {
@@ -2999,7 +3189,7 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
       </div>}
       <div className="toolbar">
         <div className="toolbar-group" style={{ flex: 1 }}>
-          <label className="table-search"><Search size={14} /><input aria-label={searchPlaceholder} placeholder={searchPlaceholder} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+          <label className="table-search"><Search size={14} /><input aria-label={searchPlaceholder} placeholder={searchPlaceholder} value={query} onChange={(event) => { setCurrentPageIndex(1); setQuery(event.target.value); }} /></label>
           {(isCirculation || isReturnPage || page === "books") && <select aria-label={t("filter")} className="select-control" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
             <option value="ALL">{t("all")}</option>{isCirculation ? <><option value="ACTIVE">{t("activeLoans")}</option><option value="OVERDUE">{t("overdue")}</option><option value="RETURNED">{t("history")}</option></> : isReturnPage ? <><option value="CHECKED_OUT">{t("checkedOut")}</option><option value="OVERDUE">{t("overdue")}</option></> : <><option value="AVAILABLE">{t("available")}</option><option value="BORROWED">{t("borrowedStatus")}</option></>}
           </select>}
@@ -3037,7 +3227,7 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
         </section>
       </>}
       {supportsViewToggle && listingViewMode === "grid" && <div className={`record-grid ${isMedia ? "media-record-grid" : ""}`}>
-        {loading ? <div className="panel loading-state">{t("loading")}</div> : records.length ? records.map((record) => {
+        {loading ? <div className="panel loading-state">{t("loading")}</div> : records.length ? pageRecords.map((record) => {
           const title = toText(record.title || record.name || record.asset || record.fileName);
           const recordDetails = headers.filter(([key]) => key !== "title" && key !== "id").slice(0, 4);
           const videoId = isMedia ? youtubeVideoId(record.filePath || record.url) : "";
@@ -3112,7 +3302,7 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
         }} /></th>}
         {headers.map(([key, label]) => <th key={key}>{t(label)}</th>)}<th>{t("actions")}</th>
       </tr></thead><tbody>
-        {loading ? <tr><td colSpan={headers.length + 1 + (isPeople || isReturnPage ? 1 : 0)}><div className="loading-state">{t("loading")}</div></td></tr> : records.length ? records.map((record) => <tr key={record.id}>
+        {loading ? <tr><td colSpan={headers.length + 1 + (isPeople || isReturnPage ? 1 : 0)}><div className="loading-state">{t("loading")}</div></td></tr> : records.length ? pageRecords.map((record) => <tr key={record.id}>
           {isPeople && <td><input type="checkbox" aria-label={`Select ${toText(record.name)}`} checked={selectedIds.includes(record.id)} onChange={() => onToggleSelected(record.id)} /></td>}
           {isReturnPage && <td><input type="checkbox" aria-label={`${t("selectBorrowedBooks")}: ${toText(record.title)} · ${toText(record.borrowerName)}`} checked={selectedIds.includes(toText(record.loanItemId || record.id))} onChange={() => onToggleSelected(toText(record.loanItemId || record.id))} /></td>}
           {headers.map(([key]) => <td key={key}>{key === "id" ? toText(isPeople ? record.memberCode || record.id : record.loanItemId || record.id) : key === "status" || key === "condition" || key === "mediaType" ? <Status value={toText(record[key])} t={t} /> : key === "itemType" ? t(record.itemType === "BOOK" ? "book" : "examSheet") : isMedia && key === "category" ? <span className="media-category-badge">{toText(record.category) || "Other"}</span> : key === "title" && isMedia && youtubeVideoId(record.filePath || record.url) ? <button type="button" className="media-table-preview" title={t("playVideo")} onClick={() => onPreview(record)}><img src={`https://img.youtube.com/vi/${youtubeVideoId(record.filePath || record.url)}/hqdefault.jpg`} alt="" loading="lazy" /><span>{toText(record.title)}</span><Play size={14} /></button> : key === "title" && page === "books" ? <div className="book-info"><ResourceCover variant="book" title={toText(record.title)} imageUrl={resourceCoverImage(record)} className="book-cover-resource" /><div><div className="book-title">{toText(record.title)}</div><div className="book-meta">{toText(record.author)}</div>{secureFileUrl(record.filePath) && <button className="book-file-link" onClick={() => onPreview({ ...record, mediaType: "PDF" })}>{t("openFile")}</button>}</div></div> : key === "fineRemaining" ? formatMoney(record.fineRemaining, t("ethiopianBirr")) : key === "borrowDate" ? formatEthiopianDate(toText(record.borrowDate) || "2026-09-15", i18n.language) : key === "dueDate" || key === "createdAt" ? formatEthiopianDate(toText(record[key]), i18n.language) : toText(record[key]) || "—"}</td>)}
@@ -3120,6 +3310,8 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
         </tr>) : <tr><td colSpan={headers.length + 1 + (isPeople || isReturnPage ? 1 : 0)}><div className="empty-state">{t(isReturnPage ? "noActiveReturns" : "noRecords")}</div></td></tr>}
       </tbody></table></div>
       <div className="table-footer"><span>{records.length} {t("all").toLowerCase()} {t(page === "books" ? "books" : isPeople ? "userManagement" : isCirculation ? "activeLoans" : isReturnPage ? "returnBooks" : isMedia ? "media" : "inventory").toLowerCase()}</span><span>{page === "books" ? t("bookCatalog") : libraryName}</span></div>
+      <PaginationControls total={records.length} page={safePageIndex} pageSize={rowsPerPage}
+        onPageChange={setCurrentPageIndex} onPageSizeChange={(size) => { setRowsPerPage(size); setCurrentPageIndex(1); }} t={t} />
     </section>
     {isMedia && youtubeVideoDialogOpen && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setYoutubeVideoDialogOpen(false); }}>
       <form className="modal" role="dialog" aria-modal="true" aria-labelledby="youtube-video-title" onSubmit={async (event) => {
@@ -3268,9 +3460,11 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
           <span className="settings-logo-preview">{secureFileUrl(draft.logoUrl) ? <img src={secureFileUrl(draft.logoUrl) || undefined} alt={t("institutionLogo")} /> : <LibraryBig size={20} />}</span>
           <div className="settings-logo-copy"><strong>{t("institutionLogo")}</strong><small>{t("logoUploadHelp")}</small></div>
           <label className="button settings-logo-upload">{t("uploadLogo")}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy} onChange={(event) => void uploadLogo(event)} /></label>
+          <button type="button" className="button button-danger" disabled={busy || !draft.logoUrl}
+            onClick={() => { setLogoUploadError(""); setDraft((current) => ({ ...current, logoUrl: "" })); }}>{t("removeLogo")}</button>
         </div>
         {logoUploadError && <div className="notice" role="alert">{logoUploadError}</div>}
-        {draft.logoUrl !== settings.logoUrl && <p className="settings-upload-status">{t("logoUploaded")}</p>}
+        {draft.logoUrl !== settings.logoUrl && <p className="settings-upload-status">{t(draft.logoUrl ? "logoUploaded" : "logoRemoved")}</p>}
         <div className="settings-translation-heading"><div><div className="panel-title">{t("interfaceText")}</div><div className="panel-subtitle">{t("interfaceTextHelp")}</div></div>
           <button type="button" className="button" onClick={() => setTranslations([...translations, { key: "", english: "", amharic: "" }])}><Plus size={13} />{t("addTranslation")}</button>
         </div>

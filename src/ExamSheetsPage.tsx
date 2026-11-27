@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ExternalLink, FileText, LayoutGrid, List, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import type { ApiRecord } from "./api";
 import { ResourceCover } from "./ResourceCover";
+import { PaginationControls } from "./PaginationControls";
 
 type ExamSheetRow = ApiRecord & { [key: string]: unknown };
 
@@ -19,6 +20,12 @@ export function ExamSheetsPage({ records, loading, query, setQuery, busy, librar
   onOpenFile: (record: ExamSheetRow) => void;
 }) {
   const [viewMode, setViewMode] = useState<"grid" | "list">("list");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const pageCount = Math.max(1, Math.ceil(records.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageRecords = records.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  useEffect(() => setPage(1), [query]);
   const text = (value: unknown) => value == null || value === "" ? "—" : String(value);
   const secureFileUrl = (value: unknown) => {
     if (typeof value !== "string") return "";
@@ -50,7 +57,7 @@ export function ExamSheetsPage({ records, loading, query, setQuery, busy, librar
       <div className="toolbar">
         <label className="table-search" style={{ flex: 1 }}>
           <Search size={14} />
-          <input aria-label={t("searchExamSheets")} placeholder={t("searchExamSheets")} value={query} onChange={(event) => setQuery(event.target.value)} />
+          <input aria-label={t("searchExamSheets")} placeholder={t("searchExamSheets")} value={query} onChange={(event) => { setPage(1); setQuery(event.target.value); }} />
         </label>
         <div className="view-mode-toggle" role="group" aria-label={t("viewMode")}>
           <button type="button" className={`button ${viewMode === "grid" ? "active" : ""}`} aria-pressed={viewMode === "grid"} title={t("gridView")} onClick={() => setViewMode("grid")}><LayoutGrid size={14} /><span>{t("gridView")}</span></button>
@@ -58,7 +65,7 @@ export function ExamSheetsPage({ records, loading, query, setQuery, busy, librar
         </div>
       </div>
       {viewMode === "grid" && <div className="exam-sheet-grid">
-        {loading ? <div className="loading-state">{t("loading")}</div> : records.length ? records.map((record) => <article className="panel exam-sheet-card" key={record.id}>
+        {loading ? <div className="loading-state">{t("loading")}</div> : records.length ? pageRecords.map((record) => <article className="panel exam-sheet-card" key={record.id}>
           <ResourceCover variant="exam" title={text(record.title)} imageUrl={coverImage(record)} />
           <div className="record-card-heading"><div className="record-card-icon"><FileText size={18} /></div><div><h2>{text(record.title)}</h2><small>{text(record.subject)}</small></div></div>
           <div className="record-card-details">
@@ -76,7 +83,7 @@ export function ExamSheetsPage({ records, loading, query, setQuery, busy, librar
       <div className="table-wrap" hidden={viewMode === "grid"}><table className="data-table">
         <thead><tr><th>{t("title")}</th><th>{t("subject")}</th><th>{t("grade")}</th><th>{t("examYear")}</th><th>{t("available")}</th><th>{t("actions")}</th></tr></thead>
         <tbody>
-          {loading ? <tr><td colSpan={6}><div className="loading-state">{t("loading")}</div></td></tr> : records.length ? records.map((record) => <tr key={record.id}>
+          {loading ? <tr><td colSpan={6}><div className="loading-state">{t("loading")}</div></td></tr> : records.length ? pageRecords.map((record) => <tr key={record.id}>
             <td><strong>{text(record.title)}</strong></td>
             <td>{text(record.subject)}</td>
             <td>{text(record.grade)}</td>
@@ -91,6 +98,8 @@ export function ExamSheetsPage({ records, loading, query, setQuery, busy, librar
         </tbody>
       </table></div>
       <div className="table-footer"><span>{records.length} {t("examSheets").toLowerCase()}</span><span>{libraryName}</span></div>
+      <PaginationControls total={records.length} page={currentPage} pageSize={pageSize}
+        onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} t={t} />
     </section>
   </>;
 }

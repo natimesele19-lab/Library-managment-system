@@ -1404,3 +1404,47 @@ button { cursor: pointer; }
   .portal-profile-dropdown,.portal-stats-grid .portal-stat,.portal-loan-panel,.portal-media-panel { animation: none !important; }
   .portal-profile-trigger,.portal-profile-trigger > svg,.portal-stat,.portal-loan-table tbody tr,.portal-profile-item { transition: none !important; }
 }
+.page-title { background: linear-gradient(110deg,#27352f 0%,#39795f 58%,#687d6d 100%); background-clip: text; -webkit-text-fill-color: transparent; text-shadow: 0 5px 24px rgba(67,126,91,.12); animation: welcome-title-enter .5s ease-out both; }
+.page-transition > .page-heading { animation: portal-panel-enter .38s ease-out both; }
+.page-transition .stats-grid .stat-card { animation: portal-card-enter .45s cubic-bezier(.2,.7,.2,1) both; }
+.page-transition .stats-grid .stat-card:nth-child(2) { animation-delay: 55ms; }
+.page-transition .stats-grid .stat-card:nth-child(3) { animation-delay: 110ms; }
+.page-transition .stats-grid .stat-card:nth-child(4) { animation-delay: 165ms; }
+.page-transition .stats-grid .stat-card:nth-child(5) { animation-delay: 220ms; }
+.stat-card,.report-card,.record-card,.exam-sheet-card,.book-category-count,.notification-card,.portal-book,.portal-media-item { transition: transform .2s ease,border-color .2s ease,box-shadow .2s ease,background-color .2s ease; }
+.stat-card { border-color: rgba(224,234,228,.92); background: linear-gradient(145deg,rgba(255,255,255,.97),rgba(247,250,247,.88)); box-shadow: 0 7px 20px rgba(39,70,50,.045); }
+.stat-card:hover,.report-card:hover,.record-card:hover,.exam-sheet-card:hover,.book-category-count:hover,.notification-card:hover,.portal-book:hover,.portal-media-item:hover { transform: translateY(-3px); border-color: #b6d0be; box-shadow: 0 13px 28px rgba(39,76,51,.1); }
+.button { transition: transform .16s ease,border-color .16s ease,background .16s ease,color .16s ease,box-shadow .16s ease; }
+.button:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 5px 13px rgba(40,74,53,.08); }
+.activity-table tbody tr,.data-table tbody tr { transition: background-color .16s ease,box-shadow .16s ease; }
+.activity-table tbody tr:hover,.data-table tbody tr:hover { background: rgba(235,244,238,.72); box-shadow: inset 3px 0 #83ad91; }
+.pagination-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 15px; border-top: 1px solid #f0f2f2; color: #8d9993; font-size: 10px; }
+.pagination-controls,.pagination-pages,.pagination-size,.pagination-page-group { display: inline-flex; align-items: center; gap: 5px; }
+.pagination-size { margin-right: 7px; white-space: nowrap; }
+.pagination-size .select-control { padding: 6px 21px 6px 8px; }
+.pagination-button { display: inline-grid; place-items: center; min-width: 28px; height: 28px; padding: 0 7px; border: 1px solid #e8eeea; border-radius: 6px; color: #607068; background: #fff; font-size: 10px; transition: background .16s,border-color .16s,color .16s; }
+.pagination-button:hover:not(:disabled),.pagination-button.active { border-color: #9cbea6; color: #326b4d; background: #edf5ef; }
+.pagination-button:disabled { opacity: .42; cursor: not-allowed; }
+.pagination-ellipsis { padding: 0 2px; color: #9ba59f; }
+.admin-profile-name { max-width: 115px; overflow: hidden; font-size: 10px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.admin-profile-dropdown { width: min(320px,calc(100vw - 28px)); }
+.portal-notification-actions { align-items: center; margin: 0; color: #87938c; font-size: 10px; }
+.dark .page-title { background: linear-gradient(110deg,#e3ece6 0%,#a7d2b2 58%,#c1d5bd 100%); text-shadow: 0 5px 26px rgba(124,191,142,.15); }
+.dark .stat-card { border-color: rgba(54,75,63,.92); background: linear-gradient(145deg,rgba(32,47,39,.96),rgba(25,39,32,.9)); box-shadow: 0 7px 20px rgba(0,0,0,.13); }
+.dark .stat-card:hover,.dark .report-card:hover,.dark .record-card:hover,.dark .exam-sheet-card:hover,.dark .book-category-count:hover,.dark .notification-card:hover,.dark .portal-book:hover,.dark .portal-media-item:hover { border-color: #537861; box-shadow: 0 13px 28px rgba(0,0,0,.25); }
+.dark .activity-table tbody tr:hover,.dark .data-table tbody tr:hover { background: rgba(39,61,49,.7); box-shadow: inset 3px 0 #6da681; }
+.dark .pagination-bar { border-color: #2e4036; color: #a4b2aa; }
+.dark .pagination-button { border-color: #394b41; color: #c1cec6; background: #202d28; }
+.dark .pagination-button:hover:not(:disabled),.dark .pagination-button.active { border-color: #557961; color: #c3e3ce; background: #263d33; }
+.dark .portal-notification-actions { color: #a4b2aa; }
+@keyframes welcome-title-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 760px) {
+  .pagination-bar { align-items: flex-start; flex-direction: column; }
+  .pagination-controls { width: 100%; justify-content: space-between; }
+  .admin-profile-name { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-title,.page-transition > .page-heading,.page-transition .stats-grid .stat-card { animation: none !important; }
+  .stat-card,.report-card,.record-card,.exam-sheet-card,.book-category-count,.notification-card,.portal-book,.portal-media-item,.button,.activity-table tbody tr,.data-table tbody tr,.pagination-button { transition: none !important; }
+  .stat-card:hover,.report-card:hover,.record-card:hover,.exam-sheet-card:hover,.book-category-count:hover,.notification-card:hover,.portal-book:hover,.portal-media-item:hover,.button:hover:not(:disabled) { transform: none; }
+}

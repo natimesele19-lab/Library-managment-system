@@ -453,13 +453,6 @@ function Brand({ libraryName, logoUrl = "" }: { libraryName: string; logoUrl?: s
   </div>;
 }
 
-function ThemeButton({ darkMode, onToggle }: { darkMode: boolean; onToggle: () => void }) {
-  const { t } = useTranslation();
-  return <button className="lang-button theme-button" aria-label={t(darkMode ? "lightMode" : "darkMode")} title={t(darkMode ? "lightMode" : "darkMode")} onClick={onToggle}>
-    {darkMode ? <Sun size={14} /> : <Moon size={14} />}<span>{t(darkMode ? "lightMode" : "darkMode")}</span>
-  </button>;
-}
-
 type InstallPromptEvent = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
@@ -516,9 +509,8 @@ function InstallAppControl({ t }: { t: (key: string) => string }) {
   </div>;
 }
 
-function Login({ onLogin, logoUrl, darkMode, onToggleTheme }: {
+function Login({ onLogin, logoUrl }: {
   onLogin: (token: string, user: Account) => void; logoUrl: string;
-  darkMode: boolean; onToggleTheme: () => void;
 }) {
   const { t } = useTranslation();
   const [mode, setMode] = useState<"staff" | "member">("staff");
@@ -544,12 +536,6 @@ function Login({ onLogin, logoUrl, darkMode, onToggleTheme }: {
   }
 
   return <main className="login-wrap">
-    <div className="login-controls">
-      <ThemeButton darkMode={darkMode} onToggle={onToggleTheme} />
-      <button type="button" className="lang-button" aria-label={t("language")} title={t("language")} onClick={() => { void i18n.changeLanguage(i18n.language === "en" ? "am" : "en"); }}>
-        <Languages size={14} />{i18n.language === "en" ? t("amharic") : t("english")}
-      </button>
-    </div>
     <div className="login-layout">
       <section className="login-form-panel" aria-labelledby="login-form-title">
         <a className="login-back-link" href="/"><ArrowLeft size={14} />{t("backToLanding")}</a>
@@ -557,7 +543,7 @@ function Login({ onLogin, logoUrl, darkMode, onToggleTheme }: {
           <div className="login-form-mark"><span className="login-logo">{logoUrl ? <img src={secureFileUrl(logoUrl)} alt="" /> : <LibraryBig size={19} />}</span><span><strong>{PLATFORM_NAME}</strong><small>{t("signInAs")}</small></span></div>
           <h2 id="login-form-title" className="page-title">{t("signIn")}</h2>
           <div className="login-modes" role="tablist" aria-label={t("signInAs")}>
-            <button type="button" role="tab" aria-selected={mode === "staff"} className={`login-mode ${mode === "staff" ? "active" : ""}`} onClick={() => { setMode("staff"); setIdentifier(""); setError(""); }}>{t("staffLogin")}</button>
+            <button type="button" role="tab" aria-selected={mode === "staff"} className={`login-mode ${mode === "staff" ? "active" : ""}`} onClick={() => { setMode("staff"); setIdentifier(""); setError(""); }}>{t("adminLogin")}</button>
             <button type="button" role="tab" aria-selected={mode === "member"} className={`login-mode ${mode === "member" ? "active" : ""}`} onClick={() => { setMode("member"); setIdentifier(""); setError(""); }}>{t("memberLogin")}</button>
           </div>
           <div className="field" style={{ marginBottom: 15 }}><label htmlFor="login-identifier">{t(mode === "member" ? "memberCodeOrEmail" : "emailOrPhone")}</label><input id="login-identifier" type="text" autoComplete="username" placeholder={t(mode === "member" ? "memberCodeOrEmailPlaceholder" : "emailOrPhonePlaceholder")} required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></div>
@@ -778,9 +764,10 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
       </a>
       <div className="platform-top-actions">
         <span className="platform-owner-badge"><ShieldCheck size={14} />{t("platformOwner")}</span>
-        <button type="button" className="lang-button" aria-label={t("language")} title={t("language")} onClick={() => { void i18n.changeLanguage(i18n.language === "en" ? "am" : "en"); }}>
-          <Languages size={14} />{i18n.language === "en" ? t("amharic") : t("english")}
-        </button>
+        <select className="select-control platform-language-select" aria-label={t("language")} value={i18n.language.split("-")[0]}
+          onChange={(event) => { void i18n.changeLanguage(event.target.value); }}>
+          <option value="en">{t("english")}</option><option value="am">{t("amharic")}</option><option value="om">{t("afaanOromo")}</option>
+        </select>
         <button type="button" className="button" onClick={onSignOut}><LogOut size={14} />{t("signOut")}</button>
       </div>
     </header>
@@ -1256,7 +1243,6 @@ function App() {
     if (!loginPage) return <LandingPage settings={librarySettings} onLogin={openLogin}
       darkMode={darkMode} onToggleTheme={() => setDarkMode((enabled) => !enabled)} />;
     return <Login logoUrl={librarySettings.logoUrl}
-      darkMode={darkMode} onToggleTheme={() => setDarkMode((enabled) => !enabled)}
       onLogin={(value, account) => { setApiTenantId(account.role === "SUPER_ADMIN" ? null : account.tenantId ?? null); setActiveTenantId(null); window.history.replaceState({}, "", "/"); setLoginPage(false); setToken(value); setCurrentUser(account); }} />;
   }
   if (sessionLoading || !currentUser) return <div className="loading-state">{t("loading")}</div>;
@@ -3362,12 +3348,12 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
   libraryName: string;
   onSave: (settings: LibrarySettings) => Promise<void>; onAdd: () => void;
   onEdit: (field: FormField) => void; onRemove: (id: string) => void;
-  onChangeLanguage: (language: "en" | "am") => Promise<void>;
+  onChangeLanguage: (language: "en" | "am" | "om") => Promise<void>;
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
   onUploadLogo: (file: File) => Promise<string>;
 }) {
   const [draft, setDraft] = useState(settings);
-  const [translations, setTranslations] = useState<{ key: string; english: string; amharic: string }[]>([]);
+  const [translations, setTranslations] = useState<{ key: string; english: string; amharic: string; oromo: string }[]>([]);
   const [translationError, setTranslationError] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -3376,12 +3362,13 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
   const [logoUploadError, setLogoUploadError] = useState("");
   useEffect(() => {
     setDraft(settings);
-    const keys = new Set([...Object.keys(settings.englishText), ...Object.keys(settings.amharicText)]);
+    const keys = new Set([...Object.keys(settings.englishText), ...Object.keys(settings.amharicText), ...Object.keys(settings.omText)]);
     keys.delete("footerNotice");
     setTranslations([...keys].map((key) => ({
       key,
       english: settings.englishText[key] || "",
       amharic: settings.amharicText[key] || "",
+      oromo: settings.omText[key] || "",
     })));
   }, [settings]);
 
@@ -3393,11 +3380,14 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
     const amharicText: Record<string, string> = settings.amharicText.footerNotice
       ? { footerNotice: settings.amharicText.footerNotice }
       : {};
+    const omText: Record<string, string> = settings.omText.footerNotice
+      ? { footerNotice: settings.omText.footerNotice }
+      : {};
     const keys = new Set<string>(["footerNotice"]);
     setTranslationError("");
     for (const row of translations) {
       const key = row.key.trim();
-      if (!key && !row.english && !row.amharic) continue;
+      if (!key && !row.english && !row.amharic && !row.oromo) continue;
       if (!key) {
         setTranslationError(t("translationKeyRequired"));
         return;
@@ -3409,8 +3399,9 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
       keys.add(key);
       if (row.english) englishText[key] = row.english;
       if (row.amharic) amharicText[key] = row.amharic;
+      if (row.oromo) omText[key] = row.oromo;
     }
-    await onSave({ ...draft, englishText, amharicText });
+    await onSave({ ...draft, englishText, amharicText, omText });
   }
 
   async function savePassword(event: FormEvent) {
@@ -3454,7 +3445,7 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
       <div className="form-grid">
         <FieldInput label={t("institutionName")} name="institution-name" value={draft.libraryName} onChange={(value) => setDraft({ ...draft, libraryName: value })} required />
         <FieldInput label={t("finePerDay")} name="fine-per-day" type="number" step="0.01" min={0} value={String(draft.finePerDay)} onChange={(value) => setDraft({ ...draft, finePerDay: Number(value) })} required />
-          <div className="field"><label htmlFor="settings-language">{t("language")}</label><select id="settings-language" className="select-control" value={draft.defaultLanguage} onChange={(event) => { const nextLanguage = event.target.value as "en" | "am"; setDraft({ ...draft, defaultLanguage: nextLanguage }); void onChangeLanguage(nextLanguage); }}><option value="en">{t("english")}</option><option value="am">{t("amharic")}</option></select></div>
+          <div className="field"><label htmlFor="settings-language">{t("language")}</label><select id="settings-language" className="select-control" value={draft.defaultLanguage} onChange={(event) => { const nextLanguage = event.target.value as "en" | "am" | "om"; setDraft({ ...draft, defaultLanguage: nextLanguage }); void onChangeLanguage(nextLanguage); }}><option value="en">{t("english")}</option><option value="am">{t("amharic")}</option><option value="om">{t("afaanOromo")}</option></select></div>
         </div>
         <div className="settings-logo-row">
           <span className="settings-logo-preview">{secureFileUrl(draft.logoUrl) ? <img src={secureFileUrl(draft.logoUrl) || undefined} alt={t("institutionLogo")} /> : <LibraryBig size={20} />}</span>
@@ -3466,13 +3457,14 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
         {logoUploadError && <div className="notice" role="alert">{logoUploadError}</div>}
         {draft.logoUrl !== settings.logoUrl && <p className="settings-upload-status">{t(draft.logoUrl ? "logoUploaded" : "logoRemoved")}</p>}
         <div className="settings-translation-heading"><div><div className="panel-title">{t("interfaceText")}</div><div className="panel-subtitle">{t("interfaceTextHelp")}</div></div>
-          <button type="button" className="button" onClick={() => setTranslations([...translations, { key: "", english: "", amharic: "" }])}><Plus size={13} />{t("addTranslation")}</button>
+          <button type="button" className="button" onClick={() => setTranslations([...translations, { key: "", english: "", amharic: "", oromo: "" }])}><Plus size={13} />{t("addTranslation")}</button>
         </div>
         {translationError && <div className="notice" role="alert">{translationError}</div>}
         {translations.map((row, index) => <div className="settings-translation-row" key={index}>
           <FieldInput label={t("translationKey")} name={`translation-key-${index}`} value={row.key} onChange={(key) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, key } : entry))} placeholder={t("translationKeyExample")} />
           <FieldInput label={t("english")} name={`translation-en-${index}`} value={row.english} onChange={(english) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, english } : entry))} />
           <FieldInput label={t("amharic")} name={`translation-am-${index}`} value={row.amharic} onChange={(amharic) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, amharic } : entry))} />
+          <FieldInput label={t("afaanOromo")} name={`translation-om-${index}`} value={row.oromo} onChange={(oromo) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, oromo } : entry))} />
           <button type="button" className="row-action translation-remove" aria-label={t("removeTranslation")} title={t("removeTranslation")} onClick={() => setTranslations(translations.filter((_, rowIndex) => rowIndex !== index))}><Trash2 size={14} /></button>
         </div>)}
         <div className="settings-actions"><button className="button button-primary" disabled={busy}><Check size={13} />{t("saveSettings")}</button></div>

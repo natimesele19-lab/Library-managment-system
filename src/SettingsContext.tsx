@@ -19,10 +19,11 @@ export type LibrarySettings = {
   contactEmail: string;
   announcement: string;
   footerCopyright: string;
-  defaultLanguage: "en" | "am";
+  defaultLanguage: "en" | "am" | "om";
   finePerDay: number;
   englishText: Record<string, string>;
   amharicText: Record<string, string>;
+  omText: Record<string, string>;
 };
 
 const defaultLibrarySettings: LibrarySettings = {
@@ -44,13 +45,14 @@ const defaultLibrarySettings: LibrarySettings = {
   finePerDay: 5,
   englishText: {},
   amharicText: {},
+  omText: {},
 };
 
 type SettingsContextValue = {
   settings: LibrarySettings;
   setSettings: Dispatch<SetStateAction<LibrarySettings>>;
   language: string;
-  setLanguage: (language: "en" | "am") => Promise<void>;
+  setLanguage: (language: "en" | "am" | "om") => Promise<void>;
   saveSettings: (settings: LibrarySettings) => Promise<LibrarySettings>;
   changeAdminPassword: (currentPassword: string, newPassword: string) => Promise<void>;
 };
@@ -73,7 +75,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       if (!cancelled && settingsRevision.current === revision) {
         settingsRevision.current += 1;
         setSettingsState(loadedSettings);
-        void i18n.changeLanguage(loadedSettings.defaultLanguage);
+        const preferredLanguage = localStorage.getItem("library-language");
+        const nextLanguage = preferredLanguage === "en" || preferredLanguage === "am" || preferredLanguage === "om"
+          ? preferredLanguage
+          : loadedSettings.defaultLanguage;
+        void i18n.changeLanguage(nextLanguage);
       }
     }).catch((cause: unknown) => {
       if (!cancelled) console.warn("Unable to load library branding; using default settings.", cause);
@@ -82,7 +88,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    applyTextOverrides(settings.englishText, settings.amharicText);
+    applyTextOverrides(settings.englishText, settings.amharicText, settings.omText);
   }, [settings]);
 
   useEffect(() => {

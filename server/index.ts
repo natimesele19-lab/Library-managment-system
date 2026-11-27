@@ -134,6 +134,7 @@ app.get("/api/public/settings", settingsRoute(async (_req, res) => {
     finePerDay: settings?.finePerDay ?? defaultFinePerDay,
     englishText: settings ? JSON.parse(settings.englishText) : {},
     amharicText: settings ? JSON.parse(settings.amharicText) : {},
+    omText: settings ? JSON.parse(settings.omText) : {},
   });
 }));
 app.get("/api/public/catalog", asyncRoute(async (_req, res) => {
@@ -369,6 +370,7 @@ const getAdminSettings = settingsRoute(async (req, res) => {
     finePerDay: settings?.finePerDay ?? defaultFinePerDay,
     englishText: settings ? JSON.parse(settings.englishText) : {},
     amharicText: settings ? JSON.parse(settings.amharicText) : {},
+    omText: settings ? JSON.parse(settings.omText) : {},
   });
 });
 
@@ -397,8 +399,8 @@ const saveAdminSettings = settingsRoute(async (req, res) => {
   const current = await prisma.librarySetting.findUnique({ where: { tenantId } });
   const currentInstitutionName = await resolveInstitutionName(current?.libraryName, tenantId);
   const defaultLanguage = req.body.defaultLanguage ?? current?.defaultLanguage ?? "en";
-  if (defaultLanguage !== "en" && defaultLanguage !== "am") {
-    res.status(400).json({ error: "Default language must be either 'en' or 'am'." });
+  if (defaultLanguage !== "en" && defaultLanguage !== "am" && defaultLanguage !== "om") {
+    res.status(400).json({ error: "Default language must be 'en', 'am', or 'om'." });
     return;
   }
   const currentFinePerDay = requestedFinePerDay === undefined
@@ -463,20 +465,26 @@ const saveAdminSettings = settingsRoute(async (req, res) => {
   }
   const englishText = validateTranslationMap(req.body.englishText);
   const amharicText = validateTranslationMap(req.body.amharicText);
+  const omText = req.body.omText === undefined
+    ? current ? JSON.parse(current.omText) as Record<string, string> : {}
+    : validateTranslationMap(req.body.omText);
   if (!isPlatformAdmin) {
     const savedEnglishText = current ? JSON.parse(current.englishText) as Record<string, string> : {};
     const savedAmharicText = current ? JSON.parse(current.amharicText) as Record<string, string> : {};
+    const savedOromoText = current ? JSON.parse(current.omText) as Record<string, string> : {};
     if (typeof savedEnglishText.footerNotice === "string") englishText.footerNotice = savedEnglishText.footerNotice;
     else delete englishText.footerNotice;
     if (typeof savedAmharicText.footerNotice === "string") amharicText.footerNotice = savedAmharicText.footerNotice;
     else delete amharicText.footerNotice;
+    if (typeof savedOromoText.footerNotice === "string") omText.footerNotice = savedOromoText.footerNotice;
+    else delete omText.footerNotice;
   }
   const data = {
     libraryName: canUpdateSchoolDisplayName && typeof libraryName === "string" ? libraryName.trim() : currentInstitutionName,
     appTitle: canUpdatePortalName ? (appTitle as string).trim() : current?.appTitle ?? "Library Management",
     defaultLanguage,
     finePerDay: currentFinePerDay, englishText: JSON.stringify(englishText),
-    amharicText: JSON.stringify(amharicText), ...landingSettings,
+    amharicText: JSON.stringify(amharicText), omText: JSON.stringify(omText), ...landingSettings,
   };
   const settings = await prisma.librarySetting.upsert({
     where: { tenantId },
@@ -484,7 +492,7 @@ const saveAdminSettings = settingsRoute(async (req, res) => {
     update: data,
   });
   await audit(req, "UPDATE", "LIBRARY_SETTINGS", settings.id);
-  res.json({ libraryName: canUpdatePortalName ? platformName : settings.libraryName, appTitle: settings.appTitle, ...landingSettings, defaultLanguage: settings.defaultLanguage, finePerDay: settings.finePerDay, englishText, amharicText });
+  res.json({ libraryName: canUpdatePortalName ? platformName : settings.libraryName, appTitle: settings.appTitle, ...landingSettings, defaultLanguage: settings.defaultLanguage, finePerDay: settings.finePerDay, englishText, amharicText, omText });
 });
 
 app.route("/api/admin/settings")

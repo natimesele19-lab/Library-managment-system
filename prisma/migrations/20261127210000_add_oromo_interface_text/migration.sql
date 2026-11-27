@@ -1,0 +1,2 @@
+ALTER TABLE "LibrarySetting"
+ADD COLUMN "omText" TEXT NOT NULL DEFAULT '{}';

@@ -281,6 +281,7 @@ model LibrarySetting {
   finePerDay      Float    @default(5)
   englishText     String   @default("{}")
   amharicText     String   @default("{}")
+  omText          String   @default("{}")
   logoUrl         String   @default("")
   landingTitle    String   @default("A brighter way to discover your next favorite book.")
   heroSubtitle    String   @default("One welcoming place to explore, borrow, and manage your library.")

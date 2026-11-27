@@ -66,9 +66,9 @@ export function LandingPage({ settings, onLogin, darkMode, onToggleTheme }: {
   const closeMenu = () => setMenuOpen(false);
   const localizeSetting = (key: string, value: string, defaultValue: string) => {
     if (value === defaultValue) return t(key);
-    return i18n.language === "am"
-      ? settings.amharicText[key] || value
-      : settings.englishText[key] || value;
+    if (i18n.language === "am") return settings.amharicText[key] || value;
+    if (i18n.language === "om") return settings.omText[key] || settings.englishText[key] || value;
+    return settings.englishText[key] || value;
   };
 
   return <main className="landing-page">
@@ -86,9 +86,15 @@ export function LandingPage({ settings, onLogin, darkMode, onToggleTheme }: {
         <a href="#about" onClick={closeMenu}>{t("about")}</a>
         <a href="#catalog" onClick={closeMenu}>{t("catalog")}</a>
         <a href="#contact" onClick={closeMenu}>{t("contact")}</a>
-        <button type="button" className="landing-language-toggle" aria-label={t("language")} title={t("language")} onClick={() => { void i18n.changeLanguage(i18n.language === "en" ? "am" : "en"); closeMenu(); }}>
-          <Languages size={14} />{i18n.language === "en" ? t("amharic") : t("english")}
-        </button>
+        <label className="landing-language-toggle landing-language-picker">
+          <Languages size={14} />
+          <select aria-label={t("language")} value={i18n.language.split("-")[0]} onChange={(event) => {
+            void i18n.changeLanguage(event.target.value);
+            closeMenu();
+          }}>
+            <option value="en">{t("english")}</option><option value="am">{t("amharic")}</option><option value="om">{t("afaanOromo")}</option>
+          </select>
+        </label>
         <button type="button" className="landing-language-toggle landing-theme-toggle" aria-label={t(darkMode ? "lightMode" : "darkMode")} title={t(darkMode ? "lightMode" : "darkMode")} onClick={onToggleTheme}>
           {darkMode ? <Sun size={14} /> : <Moon size={14} />}<span>{t(darkMode ? "lightMode" : "darkMode")}</span>
         </button>

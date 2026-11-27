@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   Activity, ArrowDownToLine, ArrowLeft, ArrowUpFromLine, Bell, BookMarked, BookOpen, Building2, CircleAlert,
   CalendarDays, Camera, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign,
-  Clock3, Download, ExternalLink, FileAudio, FileText, GraduationCap, Languages, LayoutGrid, List, Maximize2, Minimize2, Moon, Play,
+  Clock3, Download, ExternalLink, Eye, EyeOff, FileAudio, FileText, GraduationCap, Languages, LayoutGrid, List, Maximize2, Minimize2, Moon, Play,
   KeyRound, LayoutDashboard, LibraryBig, LogOut, Menu, MoreHorizontal, Package, Pencil, Plus, Search,
   MapPin, Mail, Phone, Power, QrCode, RotateCcw, Settings, ShieldCheck, SlidersHorizontal, Sun, Trash2, Users, WifiOff, X,
 } from "lucide-react";
@@ -226,11 +226,39 @@ const colors = ["#518970", "#92b49c", "#d2a66a", "#afc6b6", "#7896a1"];
 const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov"];
 const amharicMonths = ["ጃን", "ፌብ", "ማር", "ኤፕ", "ሜይ", "ጁን", "ጁላይ", "ኦገስት", "ሴፕ", "ኦክቶ", "ኖቬ"];
 const toText = (value: unknown) => (value == null ? "" : String(value));
+const normalizeDirectPdfUrl = (...values: unknown[]) => {
+  const backendFileRoute = /^\/(?:api\/)?(?:books|exam-sheets|media)\/[^/]+\/file\/?$/i;
+  for (const value of values) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    const raw = value.trim();
+    const candidate = raw.startsWith("//res.cloudinary.com/")
+      ? `https:${raw}`
+      : /^res\.cloudinary\.com\//i.test(raw)
+        ? `https://${raw}`
+        : /^\/[^/]+\/(?:image|raw|auto)\/upload\//i.test(raw)
+          ? `https://res.cloudinary.com${raw}`
+          : raw;
+    let url: URL;
+    try {
+      url = new URL(candidate);
+    } catch {
+      continue;
+    }
+    if (url.username || url.password || backendFileRoute.test(url.pathname)) continue;
+    if (url.protocol === "http:" && url.hostname.toLowerCase() === "res.cloudinary.com") url.protocol = "https:";
+    if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "res.cloudinary.com" ||
+        !/^\/[^/]+\/(?:image|raw|auto)\/upload\//i.test(url.pathname)) continue;
+    return url.href;
+  }
+  return "";
+};
 const secureFileUrl = (value: unknown) => {
   if (typeof value !== "string") return "";
   try {
     const url = new URL(value);
-    return url.protocol === "https:" ? url.href : "";
+    return url.protocol === "https:" && !/^\/(?:api\/)?(?:books|exam-sheets|media)\/[^/]+\/file\/?$/i.test(url.pathname)
+      ? url.href
+      : "";
   } catch {
     return "";
   }
@@ -242,14 +270,6 @@ function resourceCoverImage(record: Row) {
     : undefined;
   return secureFileUrl(record.coverImage || record.coverUrl || record.coverPath || customCover);
 }
-const isCloudinaryUrl = (value: unknown) => {
-  if (typeof value !== "string") return false;
-  try {
-    return new URL(value).hostname === "res.cloudinary.com";
-  } catch {
-    return false;
-  }
-};
 const toFiniteNumber = (value: unknown) => {
   const number = Number(value);
   return Number.isFinite(number) ? number : 0;
@@ -1584,14 +1604,17 @@ function App() {
         return;
       }
       const mimeType = toText(record.mimeType).toLowerCase();
-      const isPdf = toText(record.mediaType).toUpperCase() === "PDF" || mimeType === "application/pdf" || /\.pdf(?:$|[?#])/i.test(filePath);
-      const type = isPdf ? "PDF"
-        : mimeType.startsWith("image/") ? "IMAGE"
-          : toText(record.mediaType).toUpperCase() === "AUDIO" || mimeType.startsWith("audio/") ? "AUDIO" : "FILE";
-      const fileEndpoint = page === "books" ? `/books/${record.id}/file` : page === "examSheets" ? `/exam-sheets/${record.id}/file` : `/media/${record.id}/file`;
-      const url = isPdf
-        ? URL.createObjectURL(await download(fileEndpoint))
-        : storedUrl || URL.createObjectURL(await download(fileEndpoint));
+      const isPdf = page === "books" || page === "examSheets" || toText(record.mediaType).toUpperCase() === "PDF" ||
+        mimeType === "application/pdf" || /\.pdf(?:$|[?#])/i.test(filePath);
+      if (isPdf) {
+        const pdfUrl = normalizeDirectPdfUrl(record.filePath, record.url, record.secure_url);
+        if (!pdfUrl) throw new Error(t("directPdfUnavailable"));
+        setMediaPreview({ title: toText(record.title), type: "PDF", url: pdfUrl });
+        return;
+      }
+      const type = mimeType.startsWith("image/") ? "IMAGE"
+        : toText(record.mediaType).toUpperCase() === "AUDIO" || mimeType.startsWith("audio/") ? "AUDIO" : "FILE";
+      const url = storedUrl || URL.createObjectURL(await download(`/media/${record.id}/file`));
       setMediaPreview({ title: toText(record.title), type, url });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to open media.");
@@ -1599,7 +1622,7 @@ function App() {
   }
 
   function closeMediaPreview() {
-    if (mediaPreview?.url.startsWith("blob:")) URL.revokeObjectURL(mediaPreview.url);
+    if (mediaPreview?.type !== "PDF" && mediaPreview?.url.startsWith("blob:")) URL.revokeObjectURL(mediaPreview.url);
     setMediaPreview(null);
   }
 
@@ -2040,6 +2063,13 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   const { t } = useTranslation();
   const [tab, setTab] = useState<"dashboard" | "catalog" | "digitalMedia" | "loans" | "reservations" | "notifications">("dashboard");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordError, setPasswordError] = useState("");
+  const [passwordDraft, setPasswordDraft] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
+  const [passwordVisibility, setPasswordVisibility] = useState({ current: false, next: false, confirm: false });
+  const profileMenuRef = useRef<HTMLDivElement>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("library-sidebar-collapsed") === "true");
   const notificationReadStorageKey = `library-portal-notifications-read:${user.tenantId || "default"}:${user.id}`;
   const [readNotificationIds, setReadNotificationIds] = useState<Set<string>>(() => {
@@ -2071,6 +2101,31 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   const [success, setSuccess] = useState("");
   const [preview, setPreview] = useState<MediaPreviewInfo | null>(null);
   const [busyReservation, setBusyReservation] = useState("");
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const closeMenu = (event: PointerEvent) => {
+      if (event.target instanceof Node && !profileMenuRef.current?.contains(event.target)) setProfileMenuOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setProfileMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", closeMenu);
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeMenu);
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [profileMenuOpen]);
+
+  useEffect(() => {
+    if (!passwordModalOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closePasswordModal();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [passwordModalOpen, passwordBusy]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2150,9 +2205,8 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     return () => { cancelled = true; window.clearInterval(interval); };
   }, [tab, t]);
 
-  useEffect(() => () => { if (preview?.url.startsWith("blob:")) URL.revokeObjectURL(preview.url); }, [preview]);
+  useEffect(() => () => { if (preview?.type !== "PDF" && preview?.url.startsWith("blob:")) URL.revokeObjectURL(preview.url); }, [preview]);
 
-  const changeLanguage = () => { void i18n.changeLanguage(i18n.language === "en" ? "am" : "en"); };
   const activeLoans = loans.filter((loan) => loan.status !== "RETURNED");
   const loanHistory = loans.filter((loan) => loan.status === "RETURNED");
   const activeReservations = reservations.filter((item) => item.status === "REQUESTED" || item.status === "RESERVED");
@@ -2168,12 +2222,14 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     ? filteredCatalogItems
     : filteredCatalogItems.filter((item) => item.catalogType === "BOOK" && toText(item.category).trim() === bookCategoryFilter);
   const allDigitalMediaItems: Row[] = [
-    ...books.filter((book) => secureFileUrl(book.filePath)).map((book): Row => ({
-      ...book, mediaType: "PDF", category: toText(book.category) || t("book"), key: `book:${book.id}`,
-    })),
-    ...examSheets.filter((sheet) => secureFileUrl(sheet.filePath)).map((sheet): Row => ({
-      ...sheet, mediaType: "PDF", author: sheet.subject, category: t("examSheet"), key: `exam-sheet:${sheet.id}`,
-    })),
+    ...books.flatMap((book): Row[] => {
+      const fileUrl = normalizeDirectPdfUrl(book.filePath, book.url, book.secure_url);
+      return fileUrl ? [{ ...book, filePath: fileUrl, url: fileUrl, mediaType: "PDF", category: toText(book.category) || t("book"), key: `book:${book.id}` }] : [];
+    }),
+    ...examSheets.flatMap((sheet): Row[] => {
+      const fileUrl = normalizeDirectPdfUrl(sheet.filePath, sheet.url, sheet.secure_url);
+      return fileUrl ? [{ ...sheet, filePath: fileUrl, url: fileUrl, mediaType: "PDF", author: sheet.subject, category: t("examSheet"), key: `exam-sheet:${sheet.id}` }] : [];
+    }),
     ...media.map((item): Row => ({ ...item, key: `media:${item.id}` })),
   ].sort((left, right) => toText(left.title).localeCompare(toText(right.title)));
   const digitalMediaItems = mediaTypeFilter === "ALL"
@@ -2252,8 +2308,48 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     }
   }
 
+  async function changePortalPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPasswordError("");
+    setSuccess("");
+    if (passwordDraft.newPassword.length < 12) {
+      setPasswordError(t("passwordMinimumLength"));
+      return;
+    }
+    if (passwordDraft.newPassword !== passwordDraft.confirmPassword) {
+      setPasswordError(t("passwordMismatch"));
+      return;
+    }
+    setPasswordBusy(true);
+    try {
+      await api.post("/portal/change-password", {
+        currentPassword: passwordDraft.currentPassword,
+        newPassword: passwordDraft.newPassword,
+      });
+      setPasswordModalOpen(false);
+      setPasswordDraft({ currentPassword: "", newPassword: "", confirmPassword: "" });
+      setPasswordVisibility({ current: false, next: false, confirm: false });
+      setSuccess(t("passwordChanged"));
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "";
+      setPasswordError(message === "Current password is incorrect." ? t("currentPasswordIncorrect")
+        : message === "The new password must differ from the current password." ? t("passwordSame")
+          : message || t("passwordChangeFailed"));
+    } finally {
+      setPasswordBusy(false);
+    }
+  }
+
+  function closePasswordModal() {
+    if (passwordBusy) return;
+    setPasswordModalOpen(false);
+    setPasswordDraft({ currentPassword: "", newPassword: "", confirmPassword: "" });
+    setPasswordVisibility({ current: false, next: false, confirm: false });
+    setPasswordError("");
+  }
+
   function closePreview() {
-    if (preview?.url.startsWith("blob:")) URL.revokeObjectURL(preview.url);
+    if (preview?.type !== "PDF" && preview?.url.startsWith("blob:")) URL.revokeObjectURL(preview.url);
     setPreview(null);
   }
 
@@ -2269,19 +2365,17 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         return;
       }
       const mimeType = toText(item.mimeType).toLowerCase();
-      const isPdf = toText(item.mediaType).toUpperCase() === "PDF" || mimeType === "application/pdf" || /\.pdf(?:$|[?#])/i.test(filePath);
-      const type = isPdf ? "PDF"
-        : mimeType.startsWith("image/") ? "IMAGE"
-          : toText(item.mediaType).toUpperCase() === "AUDIO" || mimeType.startsWith("audio/") ? "AUDIO" : "FILE";
-      const key = toText(item.key);
-      const fileEndpoint = item.catalogType === "BOOK" || key.startsWith("book:")
-        ? `/books/${item.id}/file`
-        : item.catalogType === "EXAM_SHEET" || key.startsWith("exam-sheet:")
-          ? `/exam-sheets/${item.id}/file`
-          : `/media/${item.id}/file`;
-      const url = isPdf && (isCloudinaryUrl(item.filePath) || isCloudinaryUrl(item.url))
-        ? URL.createObjectURL(await download(fileEndpoint))
-        : storedUrl || URL.createObjectURL(await download(fileEndpoint));
+      const isPdf = item.catalogType === "BOOK" || item.catalogType === "EXAM_SHEET" ||
+        toText(item.mediaType).toUpperCase() === "PDF" || mimeType === "application/pdf" || /\.pdf(?:$|[?#])/i.test(filePath);
+      if (isPdf) {
+        const pdfUrl = normalizeDirectPdfUrl(item.filePath, item.url, item.secure_url);
+        if (!pdfUrl) throw new Error(t("directPdfUnavailable"));
+        setPreview({ title: toText(item.title), type: "PDF", url: pdfUrl });
+        return;
+      }
+      const type = mimeType.startsWith("image/") ? "IMAGE"
+        : toText(item.mediaType).toUpperCase() === "AUDIO" || mimeType.startsWith("audio/") ? "AUDIO" : "FILE";
+      const url = storedUrl || URL.createObjectURL(await download(`/media/${item.id}/file`));
       setPreview({ title: toText(item.title), type, url });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("mediaUnavailable"));
@@ -2297,6 +2391,12 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     { id: "notifications", label: t("notifications"), icon: Bell },
   ] as const;
   const userInitials = user.name.trim().split(/\s+/).slice(0, 2).map((part) => part[0] || "").join("").toUpperCase();
+  const portalRole = user.patronType === "TEACHER" ? "teacherRole" : "studentRole";
+  const languageOptions = [
+    { code: "en", label: t("english") },
+    { code: "am", label: t("amharic") },
+    { code: "om", label: t("afaanOromo") },
+  ] as const;
 
   return <div className="portal-shell">
     {menuOpen && <button type="button" className="portal-sidebar-scrim" aria-label={t("closeMenu")} onClick={() => setMenuOpen(false)} />}
@@ -2336,12 +2436,51 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
           <button type="button" className="portal-menu-toggle" aria-label={t(menuOpen ? "closeMenu" : "openMenu")} aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}><Menu size={19} /></button>
           <Brand libraryName={libraryName} logoUrl={logoUrl} />
         </div>
-        <div className="topbar-right"><span className="portal-user hide-mobile">{user.name}</span>
+        <div className="topbar-right">
           <button type="button" className={`icon-button portal-notification-button ${tab === "notifications" ? "active" : ""}`} aria-label={t("notifications")} title={t("notifications")} onClick={openNotifications}><Bell size={16} />{unreadPortalNotifications.length > 0 && <span className="notify-dot" />}</button>
           <InstallAppControl t={t} />
-          <ThemeButton darkMode={darkMode} onToggle={onToggleTheme} />
-          <button className="lang-button" aria-label={t("language")} title={t("language")} onClick={changeLanguage}><Languages size={13} />{i18n.language === "en" ? "EN" : "አማ"}</button>
-          <button className="button" onClick={onSignOut}><LogOut size={13} /><span className="hide-mobile">{t("signOut")}</span></button>
+          <div className="portal-profile-menu" ref={profileMenuRef}>
+            <button type="button" className="portal-profile-trigger" aria-haspopup="menu" aria-expanded={profileMenuOpen}
+              aria-label={`${t("profile")}: ${user.name}`} onClick={() => setProfileMenuOpen((open) => !open)}>
+              <span className="portal-profile-avatar">{userInitials || "U"}</span>
+              <span className="portal-user hide-mobile">{user.name}</span>
+              <ChevronDown size={13} className={profileMenuOpen ? "is-open" : ""} />
+            </button>
+            {profileMenuOpen && <div className="portal-profile-dropdown" role="menu" aria-label={t("profile")}>
+              <div className="portal-profile-summary">
+                <span className="portal-profile-avatar">{userInitials || "U"}</span>
+                <span><strong>{user.name}</strong><small>{t(portalRole)}</small></span>
+              </div>
+              <div className="portal-profile-section">
+                <span className="portal-profile-section-label">{t("settings")}</span>
+                <button type="button" role="menuitem" className="portal-profile-item" onClick={() => {
+                  setProfileMenuOpen(false);
+                  setPasswordModalOpen(true);
+                  setPasswordError("");
+                  setError("");
+                  setSuccess("");
+                }}><KeyRound size={15} /><span>{t("changePassword")}</span></button>
+                <div className="portal-profile-setting">
+                  <span><Moon size={15} />{t("appearance")}</span>
+                  <button type="button" role="menuitem" className="portal-setting-toggle" aria-label={t(darkMode ? "lightMode" : "darkMode")} onClick={onToggleTheme}>
+                    {darkMode ? <Sun size={14} /> : <Moon size={14} />}<span>{t(darkMode ? "lightMode" : "darkMode")}</span>
+                  </button>
+                </div>
+                <div className="portal-language-setting">
+                  <span className="portal-profile-section-label"><Languages size={14} />{t("language")}</span>
+                  <div className="portal-language-options" role="group" aria-label={t("language")}>
+                    {languageOptions.map(({ code, label }) => <button key={code} type="button" aria-pressed={i18n.language === code}
+                      className={i18n.language === code ? "active" : ""} onClick={() => { void i18n.changeLanguage(code); }}>
+                      {label}
+                    </button>)}
+                  </div>
+                </div>
+              </div>
+              <button type="button" role="menuitem" className="portal-profile-item portal-signout-item" onClick={onSignOut}>
+                <LogOut size={15} /><span>{t("signOut")}</span>
+              </button>
+            </div>}
+          </div>
         </div>
       </header>
       <main className="portal-content">
@@ -2370,7 +2509,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
             const isBook = item.catalogType === "BOOK";
             const activeRequest = activeReservations.find((reservation) =>
               isBook ? reservation.bookId === item.id : reservation.examSheetId === item.id);
-            const fileUrl = secureFileUrl(item.filePath);
+            const fileUrl = normalizeDirectPdfUrl(item.filePath, item.url, item.secure_url);
             return <article className="panel portal-book" key={`${item.catalogType}:${item.id}`}>
               <ResourceCover variant={isBook ? "book" : "exam"} title={toText(item.title)} imageUrl={resourceCoverImage(item)} />
               <div className="portal-book-id">{t("id")}: {toText(item.id)}</div>
@@ -2438,6 +2577,41 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       {t("footerNotice") && <footer className="app-footer">{t("footerNotice")}</footer>}
     </main>
     {preview && <MediaPreviewDialog preview={preview} onClose={closePreview} t={t} />}
+    {passwordModalOpen && <div className="portal-password-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) closePasswordModal();
+    }}>
+      <form className="modal portal-password-modal" role="dialog" aria-modal="true" aria-labelledby="portal-password-title" onSubmit={(event) => void changePortalPassword(event)}>
+        <div className="panel-head portal-password-heading">
+          <div><div className="modal-title" id="portal-password-title">{t("changePassword")}</div><div className="panel-subtitle">{t("changePasswordHelp")}</div></div>
+          <button type="button" className="row-action" aria-label={t("cancel")} disabled={passwordBusy} onClick={closePasswordModal}><X size={15} /></button>
+        </div>
+        <div className="portal-password-fields">
+          {([
+            ["currentPassword", "current", "current-password"],
+            ["newPassword", "next", "new-password"],
+            ["confirmPassword", "confirm", "new-password"],
+          ] as const).map(([field, visibility, autocomplete]) => {
+            const label = field === "currentPassword" ? t("currentPassword") : field === "newPassword" ? t("newPassword") : t("confirmPassword");
+            return <label className="field" key={field}><span>{label}</span>
+              <span className="portal-password-input">
+                <input autoFocus={field === "currentPassword"} required minLength={field === "currentPassword" ? undefined : 12}
+                  type={passwordVisibility[visibility] ? "text" : "password"} autoComplete={autocomplete}
+                  value={passwordDraft[field]} onChange={(event) => setPasswordDraft((draft) => ({ ...draft, [field]: event.target.value }))} />
+                <button type="button" className="portal-password-visibility" aria-label={passwordVisibility[visibility] ? t("hidePassword") : t("showPassword")}
+                  onClick={() => setPasswordVisibility((state) => ({ ...state, [visibility]: !state[visibility] }))}>
+                  {passwordVisibility[visibility] ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </span>
+            </label>;
+          })}
+        </div>
+        {passwordError && <div className="notice portal-password-error" role="alert">{passwordError}</div>}
+        <div className="portal-password-actions">
+          <button type="button" className="button" disabled={passwordBusy} onClick={closePasswordModal}>{t("cancel")}</button>
+          <button type="submit" className="button button-primary" disabled={passwordBusy}><Check size={14} />{passwordBusy ? t("saving") : t("savePassword")}</button>
+        </div>
+      </form>
+    </div>}
     </div>
   </div>;
 }
@@ -2447,7 +2621,7 @@ function PortalLoanTable({ loans, loading, emptyLabel, history = false, t }: {
 }) {
   return <section className="panel portal-loan-panel">
     <div className="panel-head"><div><div className="panel-title">{t(history ? "borrowingHistory" : "activeLoans")}</div><div className="panel-subtitle">{t(history ? "pastTransactions" : "myBorrowedBooks")}</div></div></div>
-    {loading ? <div className="loading-state">{t("loading")}</div> : loans.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>{t("id")}</th><th>{t("title")}</th><th>{t("author")}</th><th>{t("issuedAt")}</th><th>{history ? t("returned") : t("dueDate")}</th><th>{t("status")}</th><th>{t("fineBalance")}</th></tr></thead><tbody>
+    {loading ? <div className="loading-state">{t("loading")}</div> : loans.length ? <div className="table-wrap"><table className="data-table portal-loan-table"><thead><tr><th>{t("id")}</th><th>{t("title")}</th><th>{t("author")}</th><th>{t("issuedAt")}</th><th>{history ? t("returned") : t("dueDate")}</th><th>{t("status")}</th><th>{t("fineBalance")}</th></tr></thead><tbody>
       {loans.map((loan) => <tr key={loan.id}><td>{toText(loan.loanItemId || loan.id)}</td><td>{toText(loan.title)}</td><td>{toText(loan.author)}</td><td>{toText(loan.issuedAt).slice(0, 10)}</td><td>{toText(history ? loan.returnedAt : loan.dueDate).slice(0, 10)}</td><td><Status value={toText(loan.status)} t={t} /></td><td>{formatMoney(loan.fineRemaining, t("ethiopianBirr"))}</td></tr>)}
     </tbody></table></div> : <div className="empty-state">{emptyLabel}</div>}
   </section>;
@@ -2910,7 +3084,7 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
             <div className="record-card-details">{recordDetails.map(([key, label]) => <div className="record-card-detail" key={key}>
               <span>{t(label)}</span><strong>{key === "mediaType" ? <Status value={toText(record[key])} t={t} /> : toText(record[key]) || "—"}</strong>
             </div>)}</div>
-            {secureFileUrl(record.filePath) && <button className="button record-card-file" onClick={() => onPreview({ ...record, mediaType: "PDF" })}><ExternalLink size={13} />{t("openFile")}</button>}
+            {normalizeDirectPdfUrl(record.filePath, record.url, record.secure_url) && <button className="button record-card-file" onClick={() => onPreview({ ...record, mediaType: "PDF" })}><ExternalLink size={13} />{t("openFile")}</button>}
             <div className="record-card-actions">
               {isMedia ? <>
                 <button className="row-action" title={t("openMedia")} aria-label={t("openMedia")} onClick={() => onPreview(record)}>{toText(record.mediaType) === "PDF" ? <FileText size={14} /> : <FileAudio size={14} />}</button>

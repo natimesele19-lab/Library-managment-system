@@ -2,7 +2,6 @@ import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
-import { pipeline } from "node:stream/promises";
 import bcrypt from "bcryptjs";
 import cors from "cors";
 import { Readable } from "node:stream";
@@ -98,6 +97,7 @@ app.use(cors({
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
 app.use("/api/admin/change-password", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
+app.use("/api/portal/change-password", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
 app.use("/api/platform/profile", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
 
 app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
@@ -222,7 +222,8 @@ app.use("/api", authenticate, (req: AuthRequest, res: Response, next: NextFuncti
     );
     const memberReservation = req.method === "POST" &&
       (req.path === "/portal/reservations" || /^\/portal\/reservations\/[^/]+\/cancel$/.test(req.path));
-    if (memberRead || memberReservation) { next(); return; }
+    const memberPasswordChange = req.method === "POST" && req.path === "/portal/change-password";
+    if (memberRead || memberReservation || memberPasswordChange) { next(); return; }
     res.status(403).json({ error: "This account cannot access staff library operations." });
   });
 });
@@ -254,7 +255,7 @@ const changeAdminPassword = asyncRoute(async (req, res) => {
       select: { id: true, passwordHash: true },
     });
     if (!user) {
-      res.status(404).json({ error: "Administrator account not found." });
+      res.status(404).json({ error: "Account not found." });
       return;
     }
     if (!(await bcrypt.compare(currentPassword, user.passwordHash))) {
@@ -267,10 +268,10 @@ const changeAdminPassword = asyncRoute(async (req, res) => {
     }
     const passwordHash = await bcrypt.hash(newPassword, 12);
     await prisma.user.update({ where: { id: user.id }, data: { passwordHash } });
-    await audit(req, "UPDATE", "ADMIN_PASSWORD", user.id);
+    await audit(req, "UPDATE", req.user?.role === "MEMBER" ? "MEMBER_PASSWORD" : "ADMIN_PASSWORD", user.id);
     res.json({ message: "Password updated successfully." });
   } catch (error) {
-    console.error(`Admin password change failed (${req.method} ${req.path}).`, error);
+    console.error(`Account password change failed (${req.method} ${req.path}).`, error);
     res.status(500).json({ error: "Unable to change password. Please try again." });
   }
 });
@@ -278,6 +279,7 @@ const changeAdminPassword = asyncRoute(async (req, res) => {
 app.route("/api/admin/change-password")
   .post(requireAdmin, changeAdminPassword)
   .put(requireAdmin, changeAdminPassword);
+app.post("/api/portal/change-password", changeAdminPassword);
 
 app.get("/api/platform/profile", requirePlatformAdmin, asyncRoute(async (req, res) => {
   const user = await prisma.user.findUnique({
@@ -1660,108 +1662,19 @@ const uploadLibraryFile = asyncRoute(async (req, res) => {
 app.post("/api/upload", requireStaff, cloudinaryUpload.single("file"), uploadLibraryFile);
 app.post("/api/platform/upload", requirePlatformAdmin, cloudinaryUpload.single("file"), tenantRoute("default", uploadLibraryFile));
 
-function cloudinaryPdfDeliveryInfo(filePath: string): {
-  publicUrl: string;
-  resourceType: string;
-  deliveryType: string;
-  publicId: string;
-  extension: string;
-} | null {
-  let url: URL;
-  try {
-    url = new URL(filePath);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "https:" || url.hostname !== "res.cloudinary.com") return null;
-  if (!process.env.CLOUDINARY_CLOUD_NAME) {
-    throw new ApiError(503, "Cloudinary PDF delivery is not configured.");
-  }
-
-  const parts = url.pathname.split("/").filter(Boolean);
-  const resourceType = parts[1];
-  const deliveryType = parts[2];
-  if (parts[0] !== process.env.CLOUDINARY_CLOUD_NAME ||
-      (resourceType !== "image" && resourceType !== "raw") ||
-      deliveryType !== "upload") {
-    throw new ApiError(502, "The stored Cloudinary PDF URL cannot be securely resolved.");
-  }
-
-  const versionIndex = parts.findIndex((part, index) => index > 2 && /^v\d+$/.test(part));
-  if (versionIndex < 0 || versionIndex === parts.length - 1) {
-    throw new ApiError(502, "The stored Cloudinary PDF URL does not include a valid asset version.");
-  }
-  const publicIdWithExtension = parts.slice(versionIndex + 1).join("/");
-  const extension = path.extname(publicIdWithExtension).slice(1).toLowerCase();
-  if (extension !== "pdf") throw new ApiError(415, "The stored Cloudinary asset is not a PDF.");
-  const publicId = resourceType === "raw" ? publicIdWithExtension : publicIdWithExtension.slice(0, -4);
-  const publicUrl = `${url.origin}/${parts[0]}/${resourceType}/upload/${parts[versionIndex]}/${publicIdWithExtension}`;
-  return { publicUrl, resourceType, deliveryType, publicId, extension };
-}
-
-function cloudinaryPrivatePdfDownloadUrl(info: NonNullable<ReturnType<typeof cloudinaryPdfDeliveryInfo>>): string {
-  if (!process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
-    throw new ApiError(503, "Cloudinary PDF delivery is not configured.");
-  }
-  return cloudinary.utils.private_download_url(info.publicId, info.resourceType === "raw" ? "" : info.extension, {
-    resource_type: info.resourceType,
-    type: info.deliveryType,
-    expires_at: Math.floor(Date.now() / 1000) + 300,
-    attachment: false,
-  });
-}
-
-function isCloudinaryHost(filePath: string): boolean {
-  try {
-    return new URL(filePath).hostname === "res.cloudinary.com";
-  } catch {
-    return false;
-  }
-}
-
-async function proxyCloudinaryPdf(filePath: string, res: Response): Promise<boolean> {
-  const delivery = cloudinaryPdfDeliveryInfo(filePath);
-  if (!delivery) return false;
-
-  let upstream: Awaited<ReturnType<typeof fetch>>;
-  try {
-    upstream = await fetch(delivery.publicUrl);
-  } catch {
-    throw new ApiError(502, "Unable to retrieve the PDF from Cloudinary.");
-  }
-  if ((upstream.status === 401 || upstream.status === 403) &&
-      process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
-    const privateDownloadUrl = cloudinaryPrivatePdfDownloadUrl(delivery);
-    try {
-      upstream = await fetch(privateDownloadUrl);
-    } catch {
-      throw new ApiError(502, "Unable to retrieve the PDF from Cloudinary.");
-    }
-  }
-  if (!upstream.ok) {
-    throw new ApiError(502, `Cloudinary refused PDF delivery (HTTP ${upstream.status}).`);
-  }
-  if (!upstream.body) throw new ApiError(502, "Cloudinary returned an empty PDF response.");
-  res.type("application/pdf").set("Content-Disposition", "inline");
-  const contentLength = upstream.headers.get("content-length");
-  if (contentLength) res.set("Content-Length", contentLength);
-  await pipeline(Readable.fromWeb(upstream.body), res);
-  return true;
-}
-
 app.get("/api/books/:id/file", asyncRoute(async (req, res) => {
   const book = await prisma.book.findUnique({ where: { id: req.params.id }, select: { filePath: true } });
   if (!book?.filePath) { res.status(404).json({ error: "Book file not found." }); return; }
-  if (await proxyCloudinaryPdf(book.filePath, res)) return;
-  if (isSecureFileUrl(book.filePath)) { res.redirect(302, book.filePath); return; }
+  const fileUrl = normalizeCloudinaryUrl(book.filePath) || (isSecureFileUrl(book.filePath) && !isBackendFileUrl(book.filePath) ? book.filePath : "");
+  if (fileUrl) { res.redirect(302, fileUrl); return; }
   res.status(404).json({ error: "Book file is unavailable." });
 }));
 
 app.get("/api/exam-sheets/:id/file", asyncRoute(async (req, res) => {
   const examSheet = await prisma.examSheet.findUnique({ where: { id: req.params.id }, select: { filePath: true } });
   if (!examSheet?.filePath) { res.status(404).json({ error: "Exam sheet file not found." }); return; }
-  if (await proxyCloudinaryPdf(examSheet.filePath, res)) return;
-  if (isSecureFileUrl(examSheet.filePath)) { res.redirect(302, examSheet.filePath); return; }
+  const fileUrl = normalizeCloudinaryUrl(examSheet.filePath) || (isSecureFileUrl(examSheet.filePath) && !isBackendFileUrl(examSheet.filePath) ? examSheet.filePath : "");
+  if (fileUrl) { res.redirect(302, fileUrl); return; }
   res.status(404).json({ error: "Exam sheet file is unavailable." });
 }));
 
@@ -1778,11 +1691,17 @@ app.get("/api/media", asyncRoute(async (req, res) => {
     select: { id: true, title: true, author: true, mediaType: true, category: true, fileName: true, mimeType: true, filePath: true, fileSize: true, createdAt: true },
     orderBy: { createdAt: "desc" },
   });
-  res.json(records.map((record) => ({
-    ...record,
-    filePath: isSecureFileUrl(record.filePath) ? record.filePath : null,
-    url: isSecureFileUrl(record.filePath) ? record.filePath : `/api/media/${record.id}/file`,
-  })));
+  res.json(records.map((record) => {
+    const filePath = normalizeCloudinaryUrl(record.filePath) ||
+      (isSecureFileUrl(record.filePath) && !isBackendFileUrl(record.filePath) ? record.filePath : null);
+    const isPdf = record.mediaType.toUpperCase() === "PDF" ||
+      record.mimeType.toLowerCase() === "application/pdf" || record.fileName.toLowerCase().endsWith(".pdf");
+    return {
+      ...record,
+      filePath,
+      url: filePath || (isPdf ? null : `/api/media/${record.id}/file`),
+    };
+  }));
 }));
 
 app.post("/api/media/youtube", requireStaff, asyncRoute(async (req, res) => {
@@ -1877,11 +1796,9 @@ app.get("/api/media/:id/file", (req: AuthRequest, res: Response, next: NextFunct
   void prisma.mediaAsset.findUnique({ where: { id: req.params.id } }).then((media) => {
     if (!media) { res.status(404).json({ error: "Media file not found." }); return; }
     const isPdf = media.mediaType.toUpperCase() === "PDF" || media.mimeType.toLowerCase() === "application/pdf" || media.fileName.toLowerCase().endsWith(".pdf");
-    if (isPdf && isCloudinaryHost(media.filePath)) {
-      void proxyCloudinaryPdf(media.filePath, res).catch(next);
-      return;
-    }
-    if (isSecureFileUrl(media.filePath)) { res.redirect(302, media.filePath); return; }
+    const fileUrl = normalizeCloudinaryUrl(media.filePath) || (isSecureFileUrl(media.filePath) && !isBackendFileUrl(media.filePath) ? media.filePath : "");
+    if (fileUrl) { res.redirect(302, fileUrl); return; }
+    if (isPdf) { res.status(404).json({ error: "A direct PDF URL is unavailable." }); return; }
     const fileName = path.basename(media.filePath);
     if (!fileName) { res.status(404).json({ error: "Media file is unavailable." }); return; }
     res.type(media.mimeType).sendFile(path.resolve(uploadDirectory, fileName), (error) => {
@@ -1968,6 +1885,35 @@ function isSecureFileUrl(value: unknown): value is string {
     return new URL(value).protocol === "https:";
   } catch {
     return false;
+  }
+}
+function isBackendFileUrl(value: string): boolean {
+  try {
+    const url = new URL(value, "https://local.invalid");
+    return /^\/(?:api\/)?(?:books|exam-sheets|media)\/[^/]+\/file\/?$/i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+function normalizeCloudinaryUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const raw = value.trim();
+  const candidate = raw.startsWith("//res.cloudinary.com/")
+    ? `https:${raw}`
+    : /^res\.cloudinary\.com\//i.test(raw)
+      ? `https://${raw}`
+      : /^\/?[^/]+\/(?:image|raw|auto)\/upload\//i.test(raw)
+        ? `https://res.cloudinary.com/${raw.replace(/^\/+/, "")}`
+        : raw;
+  try {
+    const url = new URL(candidate);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") ||
+        url.hostname.toLowerCase() !== "res.cloudinary.com" || url.username || url.password ||
+        !/^\/[^/]+\/(?:image|raw|auto)\/upload\//i.test(url.pathname)) return null;
+    url.protocol = "https:";
+    return url.href;
+  } catch {
+    return null;
   }
 }
 function patronGender(value: unknown): string | undefined {

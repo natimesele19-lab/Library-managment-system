@@ -17,34 +17,44 @@ export function PdfCanvasViewer({ url, t }: {
   const [zoom, setZoom] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [retryNumber, setRetryNumber] = useState(0);
+  const [slowLoading, setSlowLoading] = useState(false);
 
   useEffect(() => {
     let active = true;
-    const loadingTask = getDocument(url);
+    const loadingTask = getDocument({ url, withCredentials: false });
+    const slowLoadTimer = window.setTimeout(() => {
+      if (active) setSlowLoading(true);
+    }, 12_000);
     setDocumentProxy(null);
     setPageNumber(1);
     setLoading(true);
+    setSlowLoading(false);
     setError("");
 
     void loadingTask.promise.then((loadedDocument) => {
+      window.clearTimeout(slowLoadTimer);
       if (!active) {
         void loadedDocument.destroy();
         return;
       }
       setDocumentProxy(loadedDocument);
       setLoading(false);
-    }).catch((cause: unknown) => {
+      setSlowLoading(false);
+    }).catch(() => {
+      window.clearTimeout(slowLoadTimer);
       if (active) {
-        setError(cause instanceof Error ? cause.message : t("pdfLoadError"));
+        setError(t("pdfLoadError"));
         setLoading(false);
       }
     });
 
     return () => {
       active = false;
+      window.clearTimeout(slowLoadTimer);
       void loadingTask.destroy();
     };
-  }, [url, t]);
+  }, [retryNumber, url, t]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -84,7 +94,7 @@ export function PdfCanvasViewer({ url, t }: {
       return renderTask.promise;
     }).catch((cause: unknown) => {
       if (active && !(cause instanceof Error && cause.name === "RenderingCancelledException")) {
-        setError(cause instanceof Error ? cause.message : t("pdfRenderError"));
+        setError(t("pdfRenderError"));
       }
     });
 
@@ -95,6 +105,7 @@ export function PdfCanvasViewer({ url, t }: {
   }, [containerWidth, documentProxy, pageNumber, t, zoom]);
 
   const pageCount = documentProxy?.numPages ?? 0;
+  const loadMessage = error || (slowLoading ? t("pdfSlowLoading") : "");
   return <section className="pdf-canvas-viewer" aria-label={t("pdfViewer")}>
     <div className="pdf-viewer-toolbar">
       <div className="pdf-page-controls">
@@ -113,7 +124,13 @@ export function PdfCanvasViewer({ url, t }: {
       </div>
     </div>
     {loading && <div className="pdf-viewer-status" role="status">{t("loading")}</div>}
-    {error && <div className="notice" role="alert">{error}</div>}
+    {loadMessage && <div className="pdf-viewer-error" role={error ? "alert" : "status"}>
+      <div><strong>{loadMessage}</strong><p>{t("pdfLoadHelp")}</p></div>
+      <div className="pdf-viewer-error-actions">
+        <button type="button" className="button" onClick={() => setRetryNumber((current) => current + 1)}>{t("retry")}</button>
+        <a className="button button-primary" href={url} target="_blank" rel="noopener noreferrer">{t("openPdfDirectly")}</a>
+      </div>
+    </div>}
     <div className="pdf-canvas-scroll" ref={containerRef}>
       <canvas ref={canvasRef} aria-label={`${t("pageLabel")} ${pageNumber}`} />
     </div>

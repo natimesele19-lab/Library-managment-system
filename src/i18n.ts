@@ -1836,22 +1836,61 @@ const om = {
   directPdfUnavailable: "URL kallattiin PDF kanaa hin jiru. Faayila kana Cloudinary irratti irra deebi'anii akka fe'an mana kitaabaa gaafadhu.",
 };
 
-export function applyTextOverrides(english: Record<string, string>, amharic: Record<string, string>, oromo: Record<string, string> = {}) {
+export type SupportedLanguage = "en" | "am" | "om";
+
+const dictionaries = { en, am, om };
+
+export function isSupportedLanguage(value: unknown): value is SupportedLanguage {
+  return value === "en" || value === "am" || value === "om";
+}
+
+export function normalizeLanguage(value: unknown): SupportedLanguage {
+  if (typeof value !== "string") return "en";
+  const language = value.trim().toLowerCase().split(/[-_]/, 1)[0];
+  if (language === "am" || language === "om") return language;
+  return "en";
+}
+
+export function getCurrentLanguage(): SupportedLanguage {
+  return normalizeLanguage(i18n.resolvedLanguage || i18n.language);
+}
+
+export function getSafeTranslation(language: unknown, key: string): string {
+  const activeLanguage = normalizeLanguage(language);
+  const translated = i18n.getResource(activeLanguage, "translation", key);
+  if (typeof translated === "string" && translated) return translated;
+  const staticTranslation = (dictionaries[activeLanguage] as Record<string, unknown>)[key];
+  if (typeof staticTranslation === "string" && staticTranslation) return staticTranslation;
+  const fallback = i18n.getResource("en", "translation", key);
+  if (typeof fallback === "string" && fallback) return fallback;
+  const staticFallback = (dictionaries.en as Record<string, unknown>)[key];
+  return typeof staticFallback === "string" ? staticFallback : "";
+}
+
+function textOverrides(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+}
+
+export function applyTextOverrides(english: unknown, amharic: unknown, oromo: unknown = {}) {
+  const englishOverrides = textOverrides(english);
+  const amharicOverrides = textOverrides(amharic);
+  const oromoOverrides = textOverrides(oromo);
   i18n.removeResourceBundle("en", "translation");
   i18n.removeResourceBundle("am", "translation");
   i18n.removeResourceBundle("om", "translation");
-  i18n.addResourceBundle("en", "translation", { ...en, ...english });
-  i18n.addResourceBundle("am", "translation", { ...am, ...amharic });
-  i18n.addResourceBundle("om", "translation", { ...om, ...oromo });
+  i18n.addResourceBundle("en", "translation", { ...en, ...englishOverrides });
+  i18n.addResourceBundle("am", "translation", { ...am, ...amharicOverrides });
+  i18n.addResourceBundle("om", "translation", { ...om, ...oromoOverrides });
 }
 
 i18n.use(initReactI18next).init({
   resources: { en: { translation: en }, am: { translation: am }, om: { translation: om } },
-  lng: localStorage.getItem("library-language") || "en",
+  lng: normalizeLanguage(localStorage.getItem("library-language")),
   fallbackLng: "en",
   interpolation: { escapeValue: false },
 });
 
-i18n.on("languageChanged", (language) => localStorage.setItem("library-language", language));
+i18n.on("languageChanged", (language) => localStorage.setItem("library-language", normalizeLanguage(language)));
 
 export default i18n;

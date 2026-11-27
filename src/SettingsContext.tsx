@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { api } from "./api";
-import i18n, { applyTextOverrides } from "./i18n";
+import i18n, { applyTextOverrides, getCurrentLanguage, isSupportedLanguage, normalizeLanguage } from "./i18n";
 
 export const PLATFORM_NAME = "Libra";
 
@@ -26,7 +26,7 @@ export type LibrarySettings = {
   omText: Record<string, string>;
 };
 
-const defaultLibrarySettings: LibrarySettings = {
+export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   libraryName: PLATFORM_NAME,
   appTitle: "Library Management",
   logoUrl: "",
@@ -48,6 +48,46 @@ const defaultLibrarySettings: LibrarySettings = {
   omText: {},
 };
 
+function stringMap(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+}
+
+export function normalizeLibrarySettings(value: unknown): LibrarySettings {
+  const source = value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+  const readString = (key: keyof LibrarySettings): string => {
+    const candidate = source[key];
+    return typeof candidate === "string" ? candidate : DEFAULT_LIBRARY_SETTINGS[key] as string;
+  };
+  const finePerDay = source.finePerDay;
+
+  return {
+    libraryName: readString("libraryName"),
+    appTitle: readString("appTitle"),
+    logoUrl: readString("logoUrl"),
+    landingTitle: readString("landingTitle"),
+    heroSubtitle: readString("heroSubtitle"),
+    aboutTitle: readString("aboutTitle"),
+    aboutText: readString("aboutText"),
+    featuresTitle: readString("featuresTitle"),
+    catalogTitle: readString("catalogTitle"),
+    contactTitle: readString("contactTitle"),
+    contactPhone: readString("contactPhone"),
+    contactEmail: readString("contactEmail"),
+    announcement: readString("announcement"),
+    footerCopyright: readString("footerCopyright"),
+    defaultLanguage: normalizeLanguage(source.defaultLanguage),
+    finePerDay: typeof finePerDay === "number" && Number.isFinite(finePerDay)
+      ? finePerDay
+      : DEFAULT_LIBRARY_SETTINGS.finePerDay,
+    englishText: stringMap(source.englishText),
+    amharicText: stringMap(source.amharicText),
+    omText: stringMap(source.omText),
+  };
+}
+
 type SettingsContextValue = {
   settings: LibrarySettings;
   setSettings: Dispatch<SetStateAction<LibrarySettings>>;
@@ -60,24 +100,27 @@ type SettingsContextValue = {
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
-  const [settings, setSettingsState] = useState(defaultLibrarySettings);
+  const [settings, setSettingsState] = useState(DEFAULT_LIBRARY_SETTINGS);
   const settingsRevision = useRef(0);
   const setSettings = useCallback<Dispatch<SetStateAction<LibrarySettings>>>((nextSettings) => {
     settingsRevision.current += 1;
-    setSettingsState(nextSettings);
+    setSettingsState((currentSettings) => normalizeLibrarySettings(
+      typeof nextSettings === "function" ? nextSettings(currentSettings) : nextSettings,
+    ));
   }, []);
-  const [language, setCurrentLanguage] = useState(i18n.language);
+  const [language, setCurrentLanguage] = useState(getCurrentLanguage());
 
   useEffect(() => {
     let cancelled = false;
     const revision = settingsRevision.current;
-    void api.get<LibrarySettings>("/public/settings").then((loadedSettings) => {
+    void api.get<unknown>("/public/settings").then((response) => {
       if (!cancelled && settingsRevision.current === revision) {
+        const loadedSettings = normalizeLibrarySettings(response);
         settingsRevision.current += 1;
         setSettingsState(loadedSettings);
         const preferredLanguage = localStorage.getItem("library-language");
-        const nextLanguage = preferredLanguage === "en" || preferredLanguage === "am" || preferredLanguage === "om"
-          ? preferredLanguage
+        const nextLanguage = isSupportedLanguage(preferredLanguage)
+          ? normalizeLanguage(preferredLanguage)
           : loadedSettings.defaultLanguage;
         void i18n.changeLanguage(nextLanguage);
       }
@@ -92,7 +135,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [settings]);
 
   useEffect(() => {
-    const updateLanguage = (nextLanguage: string) => setCurrentLanguage(nextLanguage);
+    const updateLanguage = (nextLanguage: string) => setCurrentLanguage(normalizeLanguage(nextLanguage));
     i18n.on("languageChanged", updateLanguage);
     return () => { i18n.off("languageChanged", updateLanguage); };
   }, []);
@@ -103,7 +146,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     language,
     setLanguage: async (nextLanguage) => { await i18n.changeLanguage(nextLanguage); },
     saveSettings: async (nextSettings) => {
-      const savedSettings = await api.put<LibrarySettings>("/admin/settings", nextSettings);
+      const savedSettings = normalizeLibrarySettings(await api.put<unknown>("/admin/settings", nextSettings));
       setSettings(savedSettings);
       await i18n.changeLanguage(savedSettings.defaultLanguage);
       return savedSettings;

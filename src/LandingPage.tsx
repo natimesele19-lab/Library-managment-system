@@ -5,8 +5,8 @@ import {
   QrCode, Repeat2, Search, ShieldCheck, Sparkles, Sun, X,
 } from "lucide-react";
 import { api } from "./api";
-import i18n from "./i18n";
-import { PLATFORM_NAME, type LibrarySettings } from "./SettingsContext";
+import i18n, { getCurrentLanguage, getSafeTranslation } from "./i18n";
+import { normalizeLibrarySettings, PLATFORM_NAME, type LibrarySettings } from "./SettingsContext";
 
 type PublicBook = {
   id: string;
@@ -24,10 +24,11 @@ const features = [
   { icon: Repeat2, number: "04", title: "landingFeatureLoans", description: "landingFeatureLoansDetail" },
 ];
 
-export function LandingPage({ settings, onLogin, darkMode, onToggleTheme }: {
-  settings: LibrarySettings; onLogin: () => void; darkMode: boolean; onToggleTheme: () => void;
+export function LandingPage({ settings: incomingSettings, onLogin, darkMode, onToggleTheme }: {
+  settings?: LibrarySettings | null; onLogin: () => void; darkMode: boolean; onToggleTheme: () => void;
 }) {
   const { t } = useTranslation();
+  const settings = normalizeLibrarySettings(incomingSettings);
   const [books, setBooks] = useState<PublicBook[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState("");
@@ -65,9 +66,10 @@ export function LandingPage({ settings, onLogin, darkMode, onToggleTheme }: {
 
   const closeMenu = () => setMenuOpen(false);
   const localizeSetting = (key: string, value: string, defaultValue: string) => {
-    if (value === defaultValue) return t(key);
-    if (i18n.language === "am") return settings.amharicText[key] || value;
-    if (i18n.language === "om") return settings.omText[key] || settings.englishText[key] || value;
+    const language = getCurrentLanguage();
+    if (value === defaultValue) return getSafeTranslation(language, key) || defaultValue;
+    if (language === "am") return settings.amharicText[key] || settings.englishText[key] || value;
+    if (language === "om") return settings.omText[key] || settings.englishText[key] || value;
     return settings.englishText[key] || value;
   };
 
@@ -88,7 +90,7 @@ export function LandingPage({ settings, onLogin, darkMode, onToggleTheme }: {
         <a href="#contact" onClick={closeMenu}>{t("contact")}</a>
         <label className="landing-language-toggle landing-language-picker">
           <Languages size={14} />
-          <select aria-label={t("language")} value={i18n.language.split("-")[0]} onChange={(event) => {
+          <select aria-label={t("language")} value={getCurrentLanguage()} onChange={(event) => {
             void i18n.changeLanguage(event.target.value);
             closeMenu();
           }}>

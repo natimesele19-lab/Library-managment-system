@@ -56,6 +56,30 @@ const settingsRoute = (handler: (req: AuthRequest, res: Response) => Promise<unk
       });
     });
   };
+type LibrarySettingsRecord = Awaited<ReturnType<typeof prisma.librarySetting.findUnique>>;
+function isMissingLibrarySettingColumn(error: unknown): error is Prisma.PrismaClientKnownRequestError {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2022";
+}
+function logLibrarySettingsSchemaMismatch(error: Prisma.PrismaClientKnownRequestError, tenantId: string): void {
+  console.error(
+    "LibrarySetting schema mismatch (Prisma P2022). Apply pending migrations with `npx prisma migrate deploy`.",
+    { tenantId, column: error.meta?.column },
+  );
+}
+async function readLibrarySettings(tenantId: string): Promise<{ settings: LibrarySettingsRecord; schemaMismatch: boolean }> {
+  try {
+    return { settings: await prisma.librarySetting.findUnique({ where: { tenantId } }), schemaMismatch: false };
+  } catch (error) {
+    if (!isMissingLibrarySettingColumn(error)) throw error;
+    logLibrarySettingsSchemaMismatch(error, tenantId);
+    return { settings: null, schemaMismatch: true };
+  }
+}
+async function fallbackInstitutionName(tenantId: string): Promise<string> {
+  if (tenantId === "default") return defaultInstitutionName;
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true } });
+  return tenant?.name.trim() || "Libra";
+}
 const resolveInstitutionName = async (storedName: string | null | undefined, tenantId = currentTenantId()): Promise<string> => {
   const existingName = storedName?.trim();
   if (tenantId && (!existingName || existingName === "Libra")) {
@@ -113,8 +137,10 @@ app.use("/api/public", (req: Request, res: Response, next: NextFunction) => {
 });
 app.get("/api/public/settings", settingsRoute(async (_req, res) => {
   const tenantId = currentTenantId() ?? "default";
-  const settings = await prisma.librarySetting.findUnique({ where: { tenantId } });
-  const libraryName = await resolveInstitutionName(settings?.libraryName, tenantId);
+  const { settings, schemaMismatch } = await readLibrarySettings(tenantId);
+  const libraryName = schemaMismatch
+    ? await fallbackInstitutionName(tenantId)
+    : await resolveInstitutionName(settings?.libraryName, tenantId);
   res.json({
     libraryName,
     appTitle: settings?.appTitle || "Library Management",
@@ -347,10 +373,12 @@ app.put("/api/platform/profile/password", requirePlatformAdmin, asyncRoute(async
 
 const getAdminSettings = settingsRoute(async (req, res) => {
   const tenantId = req.tenantId ?? currentTenantId() ?? "default";
-  const settings = await prisma.librarySetting.findUnique({ where: { tenantId } });
+  const { settings, schemaMismatch } = await readLibrarySettings(tenantId);
   const libraryName = req.path === "/api/platform/settings"
     ? platformName
-    : await resolveInstitutionName(settings?.libraryName, tenantId);
+    : schemaMismatch
+      ? await fallbackInstitutionName(tenantId)
+      : await resolveInstitutionName(settings?.libraryName, tenantId);
   res.json({
     libraryName,
     appTitle: settings?.appTitle || "Library Management",
@@ -396,7 +424,11 @@ const saveAdminSettings = settingsRoute(async (req, res) => {
     res.status(400).json({ error: "Application title must contain 1–80 characters." });
     return;
   }
-  const current = await prisma.librarySetting.findUnique({ where: { tenantId } });
+  const currentRead = await readLibrarySettings(tenantId);
+  if (currentRead.schemaMismatch) {
+    throw new ApiError(503, "Library settings are temporarily read-only while a database migration is pending. Apply migrations with `npx prisma migrate deploy` and retry.");
+  }
+  const current = currentRead.settings;
   const currentInstitutionName = await resolveInstitutionName(current?.libraryName, tenantId);
   const defaultLanguage = req.body.defaultLanguage ?? current?.defaultLanguage ?? "en";
   if (defaultLanguage !== "en" && defaultLanguage !== "am" && defaultLanguage !== "om") {
@@ -1962,8 +1994,14 @@ function roundMoney(amount: number): number {
   return Math.round((amount + Number.EPSILON) * 100) / 100;
 }
 async function getFinePerDay(): Promise<number> {
-  const settings = await prisma.librarySetting.findFirst({ select: { finePerDay: true } });
-  return settings?.finePerDay ?? defaultFinePerDay;
+  try {
+    const settings = await prisma.librarySetting.findFirst({ select: { finePerDay: true } });
+    return settings?.finePerDay ?? defaultFinePerDay;
+  } catch (error) {
+    if (!isMissingLibrarySettingColumn(error)) throw error;
+    logLibrarySettingsSchemaMismatch(error, currentTenantId() ?? "default");
+    return defaultFinePerDay;
+  }
 }
 function calculateCurrentFine(recordedFine: number, dueDate: Date, returnedAt: Date | null, finePerDay: number, today: Date): number {
   if (returnedAt) return recordedFine;

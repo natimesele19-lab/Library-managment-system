@@ -1464,13 +1464,9 @@ button { cursor: pointer; }
 .admin-profile-name { max-width: 115px; overflow: hidden; font-size: 10px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .admin-profile-dropdown { width: min(320px,calc(100vw - 28px)); }
 .portal-notification-actions { align-items: center; margin: 0; color: #87938c; font-size: 10px; }
-.dark .page-title { background: linear-gradient(110deg,#e3ece6 0%,#a7d2b2 58%,#c1d5bd 100%); text-shadow: 0 5px 26px rgba(124,191,142,.15); }
-.dark .notifications-page .page-title,
-.dark .portal-notifications .page-title { color: #f3fff5; background: none; -webkit-text-fill-color: currentColor; text-shadow: none; }
+.dark .page-title { color: #f3fff5; background: none; -webkit-text-fill-color: currentColor; text-shadow: none; }
 .dark .page-title.welcome-greeting-title { color: #f3fff5; background: none; -webkit-text-fill-color: currentColor; text-shadow: 0 2px 16px rgba(140,224,164,.3); }
-.dark .login-card .page-title { color: #f3fff5; background: none; -webkit-text-fill-color: currentColor; text-shadow: none; }
 .dark .login-form-mark small { color: #d1ddd5; }
-.dark .borrower-summary-page .page-title { color: #f3fff5; background: none; -webkit-text-fill-color: currentColor; text-shadow: none; }
 .dark .borrower-summary-page .eyebrow,
 .dark .borrower-summary-page .page-description,
 .dark .borrower-summary-page .borrower-summary-filter { color: #c1cec6; }

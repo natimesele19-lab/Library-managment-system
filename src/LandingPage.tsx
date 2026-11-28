@@ -74,6 +74,7 @@ export function LandingPage({ settings: incomingSettings, onLogin, darkMode, onT
   };
 
   return <main className="landing-page">
+    <div className="landing-grid-overlay" aria-hidden="true" />
     {settings.announcement && <div className="landing-announcement"><Sparkles size={14} /><span>{localizeSetting("announcement", settings.announcement, "")}</span></div>}
     <header className="landing-nav">
       <a className="landing-brand" href="#home" aria-label={t("landingHome", { name: PLATFORM_NAME })} onClick={closeMenu}>

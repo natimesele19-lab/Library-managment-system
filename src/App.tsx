@@ -2605,7 +2605,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         </div>
       </header>
       <main className="portal-content">
-      <div className="page-heading"><div><div className="eyebrow">{t(user.patronType === "TEACHER" ? "teacherPortal" : "studentPortal")}</div><h1 className="page-title">{t("welcomeMember")}, {user.name}</h1><p className="page-description">{t("portalDescription")}</p></div></div>
+      <div className="page-heading"><div><div className="eyebrow">{t(user.patronType === "TEACHER" ? "teacherPortal" : "studentPortal")}</div><h1 className="page-title welcome-greeting-title">{t("welcomeMember")}, {user.name}</h1><p className="page-description">{t("portalDescription")}</p></div></div>
       {error && <div className="notice" role="alert">{error}<button className="row-action" style={{ float: "right" }} onClick={() => setError("")}><X size={13} /></button></div>}
       {success && <div className="notice notice-success" role="status">{success}<button className="row-action" style={{ float: "right" }} onClick={() => setSuccess("")}><X size={13} /></button></div>}
       <div key={tab} className="page-transition">
@@ -2834,7 +2834,7 @@ function Dashboard({ stats, loading, libraryName, t, onNavigate }: { stats: Stat
     { label: t("overdue"), value: stats?.overdueBooks ?? "—", icon: Clock3, tint: "#f9ebea", color: "#bb625b" },
   ];
   return <>
-    <div className="page-heading"><div><div className="eyebrow">{libraryName} · {t("overview")}</div><h1 className="page-title">{greeting}, {libraryName}</h1><p className="page-description">{t("welcomeSub")}</p></div>
+    <div className="page-heading"><div><div className="eyebrow">{libraryName} · {t("overview")}</div><h1 className="page-title welcome-greeting-title">{greeting}, {libraryName}</h1><p className="page-description">{t("welcomeSub")}</p></div>
       <div className="heading-actions"><button className="button" onClick={() => onNavigate("reports")}><CalendarDays size={13} /> {t("thisMonth")} <ChevronDown size={12} /></button><button className="button button-primary" onClick={() => onNavigate("circulation")}><Plus size={14} /> {t("issueBooks")}</button></div>
     </div>
     <div className="stats-grid">{cards.map(({ label, value, icon: Icon, tint, color }) => <div className="stat-card" key={label}>

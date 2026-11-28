@@ -3419,7 +3419,7 @@ function BorrowingSummaryPage({ t }: { t: (key: string) => string }) {
     { title: "returnedBooks", value: summary.returned, icon: RotateCcw },
   ];
 
-  return <>
+  return <div className="borrower-summary-page">
     <div className="page-heading">
       <div><div className="eyebrow">{t("overview")} · {t("borrowerSummary")}</div><h1 className="page-title">{t("borrowerSummary")}</h1><p className="page-description">{t("borrowerSummaryDescription")}</p></div>
       <button type="button" className="button button-primary" onClick={exportCsv} disabled={loading}><Download size={13} />{t("export")}</button>
@@ -3454,7 +3454,7 @@ function BorrowingSummaryPage({ t }: { t: (key: string) => string }) {
       {!loading && <PaginationControls total={filteredRows.length} page={safePage} pageSize={pageSize}
         onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} t={t} />}
     </section>
-  </>;
+  </div>;
 }
 
 function Reports({ stats, loading, libraryName, t }: { stats: Stats | null; loading: boolean; libraryName: string; t: (key: string) => string }) {

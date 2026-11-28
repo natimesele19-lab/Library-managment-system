@@ -25,8 +25,8 @@ import { DatePickerInput, ethiopianDateToGregorian, formatEthiopianDate, gregori
 
 const PdfCanvasViewer = lazy(() => import("./PdfCanvasViewer").then((module) => ({ default: module.PdfCanvasViewer })));
 
-type Page = "dashboard" | "notifications" | "books" | "examSheets" | "students" | "staff" | "idCards" | "circulation" | "teacherBorrowing" | "returns" | "reservations" | "inventory" | "media" | "reports" | "settings";
-type CrudPage = Exclude<Page, "dashboard" | "notifications" | "idCards" | "circulation" | "teacherBorrowing" | "returns" | "reservations" | "reports" | "settings">;
+type Page = "dashboard" | "notifications" | "books" | "examSheets" | "students" | "staff" | "idCards" | "circulation" | "teacherBorrowing" | "returns" | "borrowerSummary" | "reservations" | "inventory" | "media" | "reports" | "settings";
+type CrudPage = Exclude<Page, "dashboard" | "notifications" | "idCards" | "circulation" | "teacherBorrowing" | "returns" | "borrowerSummary" | "reservations" | "reports" | "settings">;
 const isCrudPage = (page: Page): page is CrudPage =>
   page === "books" || page === "examSheets" || page === "students" || page === "staff" || page === "inventory" || page === "media";
 type Row = ApiRecord & { [key: string]: unknown };
@@ -126,6 +126,7 @@ const navItems: { page: Page; icon: typeof LayoutDashboard; label: string; secti
   { page: "circulation", icon: ArrowUpFromLine, label: "borrowBooks", section: "manage" },
   { page: "teacherBorrowing", icon: BookOpen, label: "teacherBorrowing", section: "manage" },
   { page: "returns", icon: RotateCcw, label: "returnBooks", section: "manage" },
+  { page: "borrowerSummary", icon: ChartNoAxesCombined, label: "borrowerSummary", section: "manage" },
   { page: "reservations", icon: BookMarked, label: "reservationQueue", section: "manage" },
   { page: "inventory", icon: Package, label: "inventory", section: "manage" },
   { page: "media", icon: FileAudio, label: "media", section: "manage" },
@@ -536,6 +537,7 @@ function Login({ onLogin, logoUrl }: {
   }
 
   return <main className="login-wrap">
+    <div className="login-grid-overlay" aria-hidden="true" />
     <div className="login-layout">
       <section className="login-form-panel" aria-labelledby="login-form-title">
         <a className="login-back-link" href="/"><ArrowLeft size={14} />{t("backToLanding")}</a>
@@ -1115,6 +1117,8 @@ function App() {
       } else if (page === "reservations") {
         const reservations = await api.get<Row[]>("/reservations");
         if (isCurrentLoad()) setRecords(reservations);
+      } else if (page === "borrowerSummary") {
+        if (isCurrentLoad()) setRecords([]);
       } else {
         const config = pageConfig[page];
         const params = new URLSearchParams();
@@ -1163,7 +1167,7 @@ function App() {
     return () => window.clearInterval(interval);
   }, [page, load]);
 
-  const isDataPage = page !== "dashboard" && page !== "notifications" && page !== "idCards" && page !== "reports" && page !== "settings" && page !== "teacherBorrowing" && page !== "reservations";
+  const isDataPage = page !== "dashboard" && page !== "notifications" && page !== "idCards" && page !== "reports" && page !== "settings" && page !== "teacherBorrowing" && page !== "borrowerSummary" && page !== "reservations";
   const visibleRecords = useMemo(() => {
     if (page === "circulation" || page === "teacherBorrowing") {
       if (!query.trim()) return records;
@@ -1921,7 +1925,9 @@ function App() {
       </nav>
       <div className="nav-caption sidebar-administration-caption" style={{ marginTop: 18 }}>{t("adminSettings")}</div>
       <nav className="nav-list">
-        {navItems.filter((item) => item.section === "manage" && (item.page !== "idCards" || currentUser.role === "ADMIN")).map((item) => {
+        {navItems.filter((item) => item.section === "manage" &&
+          (item.page !== "idCards" || currentUser.role === "ADMIN") &&
+          (item.page !== "borrowerSummary" || currentUser.role === "ADMIN" || (currentUser.role === "SUPER_ADMIN" && Boolean(activeTenantId)))).map((item) => {
           const Icon = item.icon;
           return <button key={item.page} className={`nav-item ${page === item.page ? "active" : ""}`} title={t(item.label)} aria-label={t(item.label)} onClick={() => { setPage(item.page); setMenuOpen(false); setQuery(""); setSelectedIds([]); setStatusFilter("ALL"); setMediaCategoryFilter("ALL"); }}>
             <Icon size={15} strokeWidth={1.8} /><span className="nav-item-label">{t(item.label)}</span>
@@ -1947,7 +1953,7 @@ function App() {
           <div className="breadcrumb"><span>{librarySettings.libraryName}</span><span style={{ margin: "0 8px" }}>/</span><strong>{pageTitle}</strong></div>
         </div>
         <div className="topbar-right">
-          {page !== "notifications" && <label className="search-top"><Search size={14} /><input aria-label={t("search")} placeholder={t("search")} value={query} onChange={(event) => setQuery(event.target.value)} /></label>}
+          {page !== "notifications" && page !== "borrowerSummary" && <label className="search-top"><Search size={14} /><input aria-label={t("search")} placeholder={t("search")} value={query} onChange={(event) => setQuery(event.target.value)} /></label>}
           <button className={`icon-button ${page === "notifications" ? "active" : ""}`} aria-label={t("notifications")} title={t("notifications")} onClick={() => { setPage("notifications"); setMenuOpen(false); setQuery(""); setStatusFilter("ALL"); setMediaCategoryFilter("ALL"); }}><Bell size={15} />{stats?.overdueBooks && !clearedNotificationIds.includes(`system-overdue-${stats.overdueBooks}`) ? <span className="notify-dot" /> : null}</button>
           <InstallAppControl t={t} />
           <div className="portal-profile-menu admin-profile-menu" ref={profileMenuRef}>
@@ -1992,6 +1998,7 @@ function App() {
         {page === "notifications" && <NotificationsPage records={activityRecords} stats={stats} loading={loading} online={online}
           clearedIds={clearedNotificationIds} onClear={clearNotifications} t={t} onNavigate={setPage} />}
         {page === "reports" && <Reports stats={stats} loading={loading} libraryName={librarySettings.libraryName} t={t} />}
+        {page === "borrowerSummary" && <BorrowingSummaryPage t={t} />}
         {page === "idCards" && <IDCardsPage records={records} loading={loading} query={query} setQuery={setQuery}
           libraryName={librarySettings.libraryName} logoUrl={librarySettings.logoUrl} t={t} />}
         {page === "examSheets" && <ExamSheetsPage records={visibleRecords} loading={loading} query={query} setQuery={setQuery} busy={busy} libraryName={librarySettings.libraryName} t={t} onOpenFile={previewMedia}
@@ -2004,7 +2011,7 @@ function App() {
           onAdd={() => { setEditingField(null); setForm({}); setModal("field"); }}
           onEdit={(field) => { setEditingField(field); setForm({ label: field.label, labelAm: field.labelAm || "", type: field.type, entity: field.entity || "BOOK", required: String(Boolean(field.required)) }); setModal("field"); }}
           onRemove={removeCustomField} />}
-        {page !== "dashboard" && page !== "notifications" && page !== "idCards" && page !== "reports" && page !== "settings" && page !== "reservations" && page !== "examSheets" && <DataPage
+        {page !== "dashboard" && page !== "notifications" && page !== "idCards" && page !== "reports" && page !== "settings" && page !== "borrowerSummary" && page !== "reservations" && page !== "examSheets" && <DataPage
           page={page} records={visibleRecords} loading={loading} query={query} setQuery={setQuery} statusFilter={statusFilter} setStatusFilter={setStatusFilter}
           libraryName={librarySettings.libraryName} logoUrl={librarySettings.logoUrl}
           mediaCategoryFilter={mediaCategoryFilter} setMediaCategoryFilter={setMediaCategoryFilter}
@@ -3037,7 +3044,7 @@ function IDCardsPage({ records, loading, query, setQuery, libraryName, logoUrl, 
 }
 
 function DataPage({ page, records, loading, query, setQuery, statusFilter, setStatusFilter, mediaCategoryFilter, setMediaCategoryFilter, onCreate, onEdit, onDelete, onReturn, onCollectFine, onPortalAccount, onScanReturn, onExport, onImport, onUpload, onPreview, onAddYoutubeVideo, selectedIds, onToggleSelected, onDeleteSelected, onReturnSelected, onDeleteBorrowing, onEditBorrowing, onClearHistory, onLookupError, busy, libraryName, logoUrl, t }: {
-  page: Exclude<Page, "dashboard" | "notifications" | "idCards" | "reports" | "settings" | "reservations">; records: Row[]; loading: boolean; query: string; setQuery: (value: string) => void;
+  page: Exclude<Page, "dashboard" | "notifications" | "idCards" | "borrowerSummary" | "reports" | "settings" | "reservations">; records: Row[]; loading: boolean; query: string; setQuery: (value: string) => void;
   statusFilter: string; setStatusFilter: (value: string) => void; mediaCategoryFilter: string; setMediaCategoryFilter: (value: string) => void;
   libraryName: string;
   logoUrl: string;
@@ -3324,6 +3331,129 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
         <div className="modal-actions id-card-controls"><button className="button" onClick={() => setIdCardPatron(null)}>{t("cancel")}</button><button className="button button-primary" onClick={() => window.print()}>{t("printIdCard")}</button></div>
       </div>
     </div>}
+  </>;
+}
+
+type BorrowerSummaryRow = {
+  id: string;
+  borrowerName: string;
+  memberCode: string;
+  borrowerType: "STUDENT" | "TEACHER";
+  grade: string;
+  department: string;
+  totalBorrowed: number;
+  unreturned: number;
+  returned: number;
+};
+
+type BorrowerSummaryResponse = { rows: BorrowerSummaryRow[]; months: string[] };
+
+function BorrowingSummaryPage({ t }: { t: (key: string) => string }) {
+  const [rows, setRows] = useState<BorrowerSummaryRow[]>([]);
+  const [months, setMonths] = useState<string[]>([]);
+  const [month, setMonth] = useState("ALL");
+  const [role, setRole] = useState<"ALL" | "STUDENT" | "TEACHER">("ALL");
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    setRows([]);
+    void api.get<BorrowerSummaryResponse>(`/borrower-summary?month=${encodeURIComponent(month)}`).then((result) => {
+      if (cancelled) return;
+      setRows(result.rows);
+      setMonths(result.months);
+    }).catch((cause: unknown) => {
+      if (!cancelled) setError(cause instanceof Error ? cause.message : t("borrowerSummaryLoadFailed"));
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [month, t]);
+
+  const search = query.trim().toLocaleLowerCase();
+  const filteredRows = rows.filter((row) =>
+    (role === "ALL" || row.borrowerType === role) &&
+    (!search || [row.borrowerName, row.memberCode, row.id, row.grade, row.department]
+      .some((value) => value.toLocaleLowerCase().includes(search))),
+  );
+  const summary = filteredRows.reduce((totals, row) => ({
+    totalBorrowed: totals.totalBorrowed + row.totalBorrowed,
+    unreturned: totals.unreturned + row.unreturned,
+    returned: totals.returned + row.returned,
+  }), { totalBorrowed: 0, unreturned: 0, returned: 0 });
+  const pageCount = Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const pageRows = filteredRows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  function exportCsv() {
+    const headers = [
+      t("borrower"), t("borrowerId"), t("borrowerType"), t("grade"), t("department"),
+      t("totalBorrowedCount"), t("unreturnedBooks"), t("returnedBooks"),
+    ];
+    const csvRows = filteredRows.map((row) => [
+      row.borrowerName, row.memberCode || row.id, t(row.borrowerType === "STUDENT" ? "studentRole" : "teacherRole"),
+      row.grade, row.department, row.totalBorrowed, row.unreturned, row.returned,
+    ]);
+    const csvCell = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
+    const csv = [headers, ...csvRows].map((line) => line.map(csvCell).join(",")).join("\r\n");
+    const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }));
+    const link = window.document.createElement("a");
+    link.href = url;
+    link.download = `borrower-summary-${month.toLowerCase()}.csv`;
+    link.hidden = true;
+    window.document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  const kpis = [
+    { title: "totalBorrowedCount", value: summary.totalBorrowed, icon: BookOpen },
+    { title: "unreturnedBooks", value: summary.unreturned, icon: ArrowUpFromLine },
+    { title: "returnedBooks", value: summary.returned, icon: RotateCcw },
+  ];
+
+  return <>
+    <div className="page-heading">
+      <div><div className="eyebrow">{t("overview")} · {t("borrowerSummary")}</div><h1 className="page-title">{t("borrowerSummary")}</h1><p className="page-description">{t("borrowerSummaryDescription")}</p></div>
+      <button type="button" className="button button-primary" onClick={exportCsv} disabled={loading}><Download size={13} />{t("export")}</button>
+    </div>
+    {error && <div className="notice" role="alert">{error}</div>}
+    <div className="report-grid borrower-summary-kpis">{kpis.map(({ title, value, icon: Icon }) =>
+      <section className="panel report-card" key={title}>
+        <div className="stat-top"><div className="panel-title">{t(title)}</div><div className="stat-icon" style={{ background: "#eaf2ee", color: "#52876f" }}><Icon size={15} /></div></div>
+        <div className="report-number">{loading ? "…" : value}</div>
+      </section>,
+    )}</div>
+    <section className="panel borrower-summary-panel">
+      <div className="borrower-summary-toolbar">
+        <label className="table-search"><Search size={14} /><input type="search" aria-label={t("searchBorrowerSummary")} placeholder={t("searchBorrowerSummary")} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} /></label>
+        <label className="borrower-summary-filter"><span>{t("filterByBorrowerType")}</span><select className="select-control" value={role} onChange={(event) => { const value = event.target.value; if (value === "ALL" || value === "STUDENT" || value === "TEACHER") setRole(value); setPage(1); }}>
+          <option value="ALL">{t("allBorrowers")}</option><option value="STUDENT">{t("studentRole")}</option><option value="TEACHER">{t("teacherRole")}</option>
+        </select></label>
+        <label className="borrower-summary-filter"><span>{t("month")}</span><select className="select-control" value={month} onChange={(event) => { setMonth(event.target.value); setPage(1); }}>
+          <option value="ALL">{t("allMonths")}</option>
+          {months.map((value) => <option key={value} value={value}>{new Intl.DateTimeFormat(i18n.language, { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${value}-01T00:00:00Z`))}</option>)}
+        </select></label>
+      </div>
+      {loading ? <div className="loading-state" role="status">{t("loading")}</div> : pageRows.length ? <div className="borrower-summary-table-wrap">
+        <table className="data-table borrower-summary-table">
+          <thead><tr><th>{t("borrower")}</th><th>{t("borrowerId")}</th><th>{t("borrowerType")}</th><th>{t("grade")}</th><th>{t("department")}</th><th>{t("totalBorrowedCount")}</th><th>{t("unreturnedBooks")}</th><th>{t("returnedBooks")}</th></tr></thead>
+          <tbody>{pageRows.map((row) => <tr key={row.id}>
+            <td>{row.borrowerName}</td><td>{row.memberCode || row.id}</td><td>{t(row.borrowerType === "STUDENT" ? "studentRole" : "teacherRole")}</td>
+            <td>{row.grade || "—"}</td><td>{row.department || "—"}</td><td>{row.totalBorrowed}</td><td>{row.unreturned}</td><td>{row.returned}</td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <div className="empty-state">{t("noBorrowerSummary")}</div>}
+      {!loading && <PaginationControls total={filteredRows.length} page={safePage} pageSize={pageSize}
+        onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} t={t} />}
+    </section>
   </>;
 }
 

@@ -1130,6 +1130,55 @@ app.get("/api/loans", asyncRoute(async (req, res) => {
     status === "ACTIVE" || status === "OVERDUE" ? items.filter((item) => item.status !== "RETURNED") : items);
 }));
 
+app.get("/api/borrower-summary", requireAdmin, asyncRoute(async (req, res) => {
+  const monthFilter = req.query.month === undefined ? "ALL" :
+    typeof req.query.month === "string" ? req.query.month : "";
+  if (monthFilter !== "ALL" && !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthFilter)) {
+    res.status(400).json({ error: "Select a valid borrowing month." });
+    return;
+  }
+  const loans = await prisma.loan.findMany({
+    where: { loanItems: { some: { bookId: { not: null } } } },
+    select: {
+      borrowerType: true,
+      borrowDate: true,
+      issuedAt: true,
+      patron: { select: { id: true, name: true, memberCode: true, grade: true, department: true } },
+      loanItems: { where: { bookId: { not: null } }, select: { returnedAt: true } },
+    },
+  });
+  const months = new Set<string>();
+  const summaries = new Map<string, {
+    id: string; borrowerName: string; memberCode: string; borrowerType: string; grade: string; department: string;
+    totalBorrowed: number; unreturned: number; returned: number;
+  }>();
+  for (const loan of loans) {
+    const activityDate = loan.borrowDate ?? loan.issuedAt;
+    const activityMonth = activityDate.toISOString().slice(0, 7);
+    months.add(activityMonth);
+    if (monthFilter !== "ALL" && activityMonth !== monthFilter) continue;
+    const borrower = summaries.get(loan.patron.id) ?? {
+      id: loan.patron.id,
+      borrowerName: loan.patron.name,
+      memberCode: loan.patron.memberCode,
+      borrowerType: loan.borrowerType,
+      grade: loan.patron.grade ?? "",
+      department: loan.patron.department ?? "",
+      totalBorrowed: 0,
+      unreturned: 0,
+      returned: 0,
+    };
+    for (const item of loan.loanItems) {
+      borrower.totalBorrowed += 1;
+      if (item.returnedAt) borrower.returned += 1;
+      else borrower.unreturned += 1;
+    }
+    summaries.set(loan.patron.id, borrower);
+  }
+  const rows = [...summaries.values()].sort((left, right) => left.borrowerName.localeCompare(right.borrowerName));
+  res.json({ rows, months: [...months].sort((left, right) => right.localeCompare(left)) });
+}));
+
 app.put("/api/loans/items/:id", requireStaff, asyncRoute(async (req, res) => {
   const typeFilter = getBorrowerTypeFilter(req.query.type);
   if (!typeFilter || typeFilter === "ALL") { res.status(400).json({ error: "A valid patron type is required." }); return; }

@@ -251,6 +251,9 @@ button { cursor: pointer; }
 .notification-card p { margin: 5px 0 0; color: #87918d; font-size: 10px; line-height: 1.5; }
 .notification-category { padding: 3px 7px; border-radius: 999px; color: #5e7567; background: #f0f5f2; font-size: 8px; font-weight: 650; }
 .notification-open { position: relative; z-index: 1; }
+.notification-card-actions { display: flex; align-items: center; gap: 6px; }
+.notification-card-actions .button { padding: 7px 9px; }
+.notification-delete { position: relative; z-index: 1; }
 .record-grid.is-list { grid-template-columns: 1fr; }
 .record-grid.is-list .record-card { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr) auto; align-items: center; gap: 12px; }
 .record-grid.is-list .record-card-select { grid-column: 1 / -1; margin-bottom: 0; }
@@ -847,6 +850,7 @@ button { cursor: pointer; }
   .notification-tools { align-items: stretch; flex-direction: column; }
   .notification-search { width: 100%; }
   .notification-card { grid-template-columns: 34px minmax(0,1fr); gap: 9px; padding: 12px; }
+  .notification-card-actions { grid-column: 2; grid-row: 2; flex-wrap: wrap; }
   .notification-icon { width: 32px; height: 32px; }
   .notification-open { grid-column: 2; justify-self: start; }
   .media-resource-visual { flex-basis: 145px; }
@@ -900,6 +904,8 @@ button { cursor: pointer; }
 .portal-notification-card.alert .portal-notification-icon { color: #a44f43; background: #fbefec; }
 .portal-notification-card h3 { margin: 1px 0 4px; color: #34413b; font-size: 12px; }
 .portal-notification-card p { margin: 0; color: #7d8983; font-size: 11px; line-height: 1.5; }
+.portal-notification-content { min-width: 0; flex: 1 1 auto; }
+.portal-notification-delete { flex: 0 0 auto; padding: 7px 9px; }
 @keyframes notification-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 .dark .resource-category-box { border-color: #35463e; color: #c5d5cb; background: linear-gradient(145deg,rgba(37,54,46,.9),rgba(29,43,37,.84)); box-shadow: 0 4px 12px rgba(0,0,0,.16); }
 .dark .resource-category-box:hover { border-color: #648e70; color: #d7eddd; box-shadow: 0 10px 24px rgba(0,0,0,.28); }
@@ -1459,6 +1465,8 @@ button { cursor: pointer; }
 .admin-profile-dropdown { width: min(320px,calc(100vw - 28px)); }
 .portal-notification-actions { align-items: center; margin: 0; color: #87938c; font-size: 10px; }
 .dark .page-title { background: linear-gradient(110deg,#e3ece6 0%,#a7d2b2 58%,#c1d5bd 100%); text-shadow: 0 5px 26px rgba(124,191,142,.15); }
+.dark .notifications-page .page-title,
+.dark .portal-notifications .page-title { color: #f3fff5; background: none; -webkit-text-fill-color: currentColor; text-shadow: none; }
 .dark .page-title.welcome-greeting-title { color: #f3fff5; background: none; -webkit-text-fill-color: currentColor; text-shadow: 0 2px 16px rgba(140,224,164,.3); }
 .dark .login-card .page-title { color: #f3fff5; background: none; -webkit-text-fill-color: currentColor; text-shadow: none; }
 .dark .login-form-mark small { color: #d1ddd5; }
@@ -1507,6 +1515,8 @@ button { cursor: pointer; }
 .dark .landing-catalog-meta .is-available { color: #b4d7ae; }
 .dark .landing-catalog-error { color: #ffb4aa; }
 .dark .landing-catalog-cta p { color: #c1d0be; }
+.dark .notification-delete,
+.dark .portal-notification-delete { color: #efb0a9; border-color: #5a3d39; }
 @keyframes welcome-title-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes welcome-title-glow { from { text-shadow: 0 2px 11px rgba(67,126,91,.14); } to { text-shadow: 0 2px 18px rgba(67,126,91,.34); } }
 @media (max-width: 760px) {

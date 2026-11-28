@@ -437,7 +437,10 @@ function NotificationsPage({ records, stats, loading, online, clearedIds, onClea
           <span className="notification-icon"><Icon size={17} /></span>
           <div className="notification-content"><div className="notification-card-heading"><h2>{entry.title}</h2><span className="notification-category">{t(categoryLabel)}</span></div>
             <p>{entry.description}</p></div>
-          <button type="button" className="button notification-open" onClick={() => onNavigate(entry.target)}>{t("view")}</button>
+          <div className="notification-card-actions">
+            <button type="button" className="button notification-open" onClick={() => onNavigate(entry.target)}>{t("view")}</button>
+            <button type="button" className="button button-danger notification-delete" onClick={() => onClear([entry.id])}><Trash2 size={13} />{t("delete")}</button>
+          </div>
         </article>;
       })}</div>
         : <div className="panel empty-state">{normalizedSearch ? t("noMatchingNotifications") : t("noNotifications")}</div>}
@@ -1274,9 +1277,9 @@ function App() {
   };
   const clearNotifications = (ids: string[]) => {
     const nextIds = [...new Set([...clearedNotificationIds, ...ids])];
+    setClearedNotificationIds(nextIds);
     try {
       localStorage.setItem(notificationStorageKey, JSON.stringify(nextIds));
-      setClearedNotificationIds(nextIds);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("notificationClearSaveFailed"));
     }
@@ -2382,19 +2385,23 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     }
   }
 
-  function clearPortalNotifications() {
-    if (!window.confirm(t("confirmClearNotifications"))) return;
-    const nextClearedIds = new Set([...clearedPortalNotificationIds, ...visiblePortalNotifications.map((item) => item.id)]);
-    const nextReadIds = new Set([...readNotificationIds, ...visiblePortalNotifications.map((item) => item.id)]);
+  function dismissPortalNotifications(ids: string[]) {
+    const nextClearedIds = new Set([...clearedPortalNotificationIds, ...ids]);
+    const nextReadIds = new Set([...readNotificationIds, ...ids]);
+    setClearedPortalNotificationIds(nextClearedIds);
+    setReadNotificationIds(nextReadIds);
     try {
       localStorage.setItem(notificationClearStorageKey, JSON.stringify([...nextClearedIds]));
       localStorage.setItem(notificationReadStorageKey, JSON.stringify([...nextReadIds]));
-      setClearedPortalNotificationIds(nextClearedIds);
-      setReadNotificationIds(nextReadIds);
     } catch (cause) {
       console.warn("Unable to save notification clear state.", cause);
       setError(t("notificationClearSaveFailed"));
     }
+  }
+
+  function clearPortalNotifications() {
+    if (!window.confirm(t("confirmClearNotifications"))) return;
+    dismissPortalNotifications(visiblePortalNotifications.map((item) => item.id));
   }
 
   function openNotifications() {
@@ -2690,7 +2697,8 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
           </div>
           {visiblePortalNotifications.length ? <div className="portal-notification-feed">{pagePortalNotifications.map((notification) => <article className={`portal-notification-card ${notification.kind}`} key={notification.id}>
             <span className="portal-notification-icon">{notification.kind === "alert" ? <CircleAlert size={17} /> : notification.kind === "loan" ? <Clock3 size={17} /> : <Activity size={17} />}</span>
-            <div><h3>{notification.title}</h3><p>{notification.description}</p></div>
+            <div className="portal-notification-content"><h3>{notification.title}</h3><p>{notification.description}</p></div>
+            <button type="button" className="button button-danger portal-notification-delete" onClick={() => dismissPortalNotifications([notification.id])}><Trash2 size={13} />{t("delete")}</button>
           </article>)}</div> : <div className="panel empty-state">{t("noNotifications")}</div>}
           <PaginationControls total={visiblePortalNotifications.length} page={currentNotificationPage} pageSize={notificationPageSize}
             onPageChange={setNotificationPage} onPageSizeChange={(size) => { setNotificationPageSize(size); setNotificationPage(1); }} t={t} />

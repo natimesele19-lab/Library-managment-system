@@ -1473,6 +1473,40 @@ button { cursor: pointer; }
 .dark .pagination-button { border-color: #394b41; color: #c1cec6; background: #202d28; }
 .dark .pagination-button:hover:not(:disabled),.dark .pagination-button.active { border-color: #557961; color: #c3e3ce; background: #263d33; }
 .dark .portal-notification-actions { color: #a4b2aa; }
+.dark .category-value,
+.dark .table-footer,
+.dark .report-note,
+.dark .book-picker-empty,
+.dark .borrower-no-results,
+.dark .borrower-summary span,
+.dark .identified-loan small,
+.dark .record-card-detail > span,
+.dark .record-card-heading small,
+.dark .scanner-help,
+.dark .app-footer,
+.dark .ethiopian-date-weekday { color: #bdc9c2; }
+.dark .portal-book-id,
+.dark .portal-book-category,
+.dark .portal-book-description,
+.dark .portal-shelf,
+.dark .portal-search-panel > span,
+.dark .portal-media-info small,
+.dark .portal-sidebar-user span { color: #bdc9c2; }
+.dark .platform-brand small,
+.dark .platform-empty { color: #bdc9c2; }
+.dark .platform-owner-badge,
+.dark .platform-intro .eyebrow,
+.dark .platform-count { color: #b4dec3; }
+.dark .platform-status.active { color: #a8d7b7; }
+.dark .platform-status.suspended { color: #efb0a9; }
+.dark .platform-logo-upload strong { color: #dce9df; }
+.dark .landing-eyebrow,
+.dark .landing-scroll-cue,
+.dark .landing-catalog-category,
+.dark .landing-contact-links small { color: #b4c5b2; }
+.dark .landing-catalog-meta .is-available { color: #b4d7ae; }
+.dark .landing-catalog-error { color: #ffb4aa; }
+.dark .landing-catalog-cta p { color: #c1d0be; }
 @keyframes welcome-title-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes welcome-title-glow { from { text-shadow: 0 2px 11px rgba(67,126,91,.14); } to { text-shadow: 0 2px 18px rgba(67,126,91,.34); } }
 @media (max-width: 760px) {

@@ -4,6 +4,20 @@ import i18n, { applyTextOverrides, getCurrentLanguage, isSupportedLanguage, norm
 
 export const PLATFORM_NAME = "Libra";
 
+export type BrandColors = { primary: string; secondary: string };
+
+export const DEFAULT_BRAND_COLORS: BrandColors = { primary: "#315d49", secondary: "#d2a66a" };
+
+export function contrastingText(color: string): string {
+  const channels = color.match(/^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i);
+  if (!channels) return "#ffffff";
+  const luminance = channels.slice(1).map((channel) => {
+    const value = parseInt(channel, 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+  return luminance > 0.26 ? "#17211c" : "#ffffff";
+}
+
 export type LibrarySettings = {
   libraryName: string;
   appTitle: string;
@@ -19,6 +33,8 @@ export type LibrarySettings = {
   contactEmail: string;
   announcement: string;
   footerCopyright: string;
+  landingColors: BrandColors;
+  loginColors: BrandColors;
   defaultLanguage: "en" | "am" | "om";
   finePerDay: number;
   englishText: Record<string, string>;
@@ -41,6 +57,8 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   contactEmail: "",
   announcement: "",
   footerCopyright: "MADE BY NATNAEL MESELE",
+  landingColors: DEFAULT_BRAND_COLORS,
+  loginColors: DEFAULT_BRAND_COLORS,
   defaultLanguage: "en",
   finePerDay: 5,
   englishText: {},
@@ -51,6 +69,21 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
 function stringMap(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+}
+
+function normalizeBrandColors(value: unknown): BrandColors {
+  let candidate = value;
+  if (typeof candidate === "string") {
+    try { candidate = JSON.parse(candidate) as unknown; } catch { candidate = null; }
+  }
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return DEFAULT_BRAND_COLORS;
+  const colors = candidate as Record<string, unknown>;
+  const validColor = (color: unknown, fallback: string) =>
+    typeof color === "string" && /^#[\da-f]{6}$/i.test(color) ? color.toLowerCase() : fallback;
+  return {
+    primary: validColor(colors.primary, DEFAULT_BRAND_COLORS.primary),
+    secondary: validColor(colors.secondary, DEFAULT_BRAND_COLORS.secondary),
+  };
 }
 
 export function normalizeLibrarySettings(value: unknown): LibrarySettings {
@@ -78,6 +111,8 @@ export function normalizeLibrarySettings(value: unknown): LibrarySettings {
     contactEmail: readString("contactEmail"),
     announcement: readString("announcement"),
     footerCopyright: readString("footerCopyright"),
+    landingColors: normalizeBrandColors(source.landingColors),
+    loginColors: normalizeBrandColors(source.loginColors),
     defaultLanguage: normalizeLanguage(source.defaultLanguage),
     finePerDay: typeof finePerDay === "number" && Number.isFinite(finePerDay)
       ? finePerDay

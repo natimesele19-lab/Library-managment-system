@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ChangeEvent, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ChangeEvent, type ReactNode, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Activity, ArrowDownToLine, ArrowLeft, ArrowUpFromLine, Bell, BookMarked, BookOpen, Building2, CircleAlert,
@@ -13,7 +13,7 @@ import {
 } from "recharts";
 import { api, download, request, setApiTenantId, type ApiRecord } from "./api";
 import i18n from "./i18n";
-import { PLATFORM_NAME, useSettings, type LibrarySettings } from "./SettingsContext";
+import { contrastingText, DEFAULT_BRAND_COLORS, PLATFORM_NAME, useSettings, type BrandColors, type LibrarySettings } from "./SettingsContext";
 import { CameraScanner } from "./CameraScanner";
 import { BorrowerLookup } from "./BorrowerLookup";
 import { IDCard, type IDCardPatron } from "./IDCard";
@@ -87,9 +87,10 @@ type FormField = { id?: string; key: string; label: string; labelAm?: string | n
 type Account = { id: string; name: string; username?: string; email: string; role: string; tenantId?: string | null; patronId?: string; patronType?: "STUDENT" | "TEACHER"; memberCode?: string };
 type PlatformTenant = {
   id: string; slug: string; name: string; city: string; region: string; contactEmail: string; contactPhone: string;
-  active: boolean; createdAt: string; _count?: { books: number; patrons: number; users: number };
+  active: boolean; createdAt: string; adminEmail: string; logoUrl: string; _count?: { books: number; patrons: number; users: number };
 };
 type PlatformMetrics = { totalSchools: number; totalBooks: number; activeMembers: number };
+type PlatformTenantDraft = Partial<PlatformTenant> & { adminPassword?: string };
 type PortalReservation = Row & { status: "REQUESTED" | "RESERVED" | "FULFILLED" | "CANCELLED"; book?: Row | null; examSheet?: Row | null; bookId?: string | null; examSheetId?: string | null };
 type StaffReservation = PortalReservation & { patron: Row };
 
@@ -137,6 +138,12 @@ const navItems: { page: Page; icon: typeof LayoutDashboard; label: string; secti
 const mediaCategories = ["Textbooks", "Course Materials", "Exam Sheets", "Fiction", "Others"];
 const pdfCategoryBoxes = ["Textbooks", "Course Materials", "Exam Sheets", "Fiction", "Others"];
 const videoGradeCategories = Array.from({ length: 12 }, (_, index) => `Grade ${index + 1}`);
+const brandColorPresets = [
+  { name: "Emerald", primary: "#315d49", secondary: "#d2a66a" },
+  { name: "Blue", primary: "#1d4ed8", secondary: "#38bdf8" },
+  { name: "Indigo", primary: "#4338ca", secondary: "#a78bfa" },
+  { name: "Amber", primary: "#92400e", secondary: "#fbbf24" },
+];
 function normalizedPdfCategory(item: Row): string {
   const key = toText(item.key);
   if (key.startsWith("exam-sheet:")) return "Exam Sheets";
@@ -225,8 +232,8 @@ const pageConfig: Record<CrudPage, {
 };
 
 const colors = ["#518970", "#92b49c", "#d2a66a", "#afc6b6", "#7896a1"];
-const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov"];
-const amharicMonths = ["ጃን", "ፌብ", "ማር", "ኤፕ", "ሜይ", "ጁን", "ጁላይ", "ኦገስት", "ሴፕ", "ኦክቶ", "ኖቬ"];
+const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const amharicMonths = ["ጃን", "ፌብ", "ማር", "ኤፕ", "ሜይ", "ጁን", "ጁላይ", "ኦገስት", "ሴፕ", "ኦክቶ", "ኖቬ", "ዲሴ"];
 const toText = (value: unknown) => (value == null ? "" : String(value));
 const normalizeDirectPdfUrl = (...values: unknown[]) => {
   const backendFileRoute = /^\/(?:api\/)?(?:books|exam-sheets|media)\/[^/]+\/file\/?$/i;
@@ -513,8 +520,8 @@ function InstallAppControl({ t }: { t: (key: string) => string }) {
   </div>;
 }
 
-function Login({ onLogin, logoUrl }: {
-  onLogin: (token: string, user: Account) => void; logoUrl: string;
+function Login({ onLogin, logoUrl, colors }: {
+  onLogin: (token: string, user: Account) => void; logoUrl: string; colors: BrandColors;
 }) {
   const { t } = useTranslation();
   const [mode, setMode] = useState<"staff" | "member">("staff");
@@ -539,7 +546,11 @@ function Login({ onLogin, logoUrl }: {
     }
   }
 
-  return <main className="login-wrap">
+  return <main className="login-wrap" style={{
+    "--login-primary": colors.primary,
+    "--login-secondary": colors.secondary,
+    "--login-primary-text": contrastingText(colors.primary),
+  } as CSSProperties}>
     <div className="login-grid-overlay" aria-hidden="true" />
     <div className="login-layout">
       <section className="login-form-panel" aria-labelledby="login-form-title">
@@ -559,6 +570,35 @@ function Login({ onLogin, logoUrl }: {
       </section>
     </div>
   </main>;
+}
+
+function BrandColorEditor({ title, colors, onChange, onReset, t }: {
+  title: string; colors: BrandColors; onChange: (colors: BrandColors) => void; onReset: () => void;
+  t: (key: string) => string;
+}) {
+  const fields = [["primary", "primaryColor"], ["secondary", "highlightColor"]] as const;
+  return <section className="brand-color-editor">
+    <div className="brand-color-editor-heading"><div><strong>{title}</strong><small>{t("brandColorHelp")}</small></div>
+      <button type="button" className="button" onClick={onReset}><RotateCcw size={13} />{t("resetColors")}</button>
+    </div>
+    <div className="brand-color-presets" role="group" aria-label={t("colorPresets")}>
+      {brandColorPresets.map((preset) => <button key={preset.name} type="button" className="brand-color-preset"
+        onClick={() => onChange({ primary: preset.primary, secondary: preset.secondary })}>
+        <span aria-hidden="true"><i style={{ backgroundColor: preset.primary }} /><i style={{ backgroundColor: preset.secondary }} /></span>{preset.name}
+      </button>)}
+    </div>
+    <div className="brand-color-fields">{fields.map(([key, label]) => {
+      const valid = /^#[\da-f]{6}$/i.test(colors[key]);
+      return <label className="field brand-color-field" key={key}><span>{t(label)}</span>
+        <span className="brand-color-inputs">
+          <input type="color" aria-label={`${t(label)} picker`} value={valid ? colors[key] : DEFAULT_BRAND_COLORS[key]}
+            onChange={(event) => onChange({ ...colors, [key]: event.target.value })} />
+          <input type="text" aria-label={`${t(label)} hex`} value={colors[key]}
+            maxLength={7} pattern="#[0-9a-fA-F]{6}" onChange={(event) => onChange({ ...colors, [key]: event.target.value })} />
+        </span>
+      </label>;
+    })}</div>
+  </section>;
 }
 
 function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSettings, onUploadLogo, onSwitchTenant, onSignOut }: {
@@ -581,7 +621,7 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
   const [query, setQuery] = useState("");
   const [settingsDraft, setSettingsDraft] = useState(settings);
   const [editingTenantId, setEditingTenantId] = useState("");
-  const [tenantDraft, setTenantDraft] = useState<Partial<PlatformTenant>>({});
+  const [tenantDraft, setTenantDraft] = useState<PlatformTenantDraft>({});
   const [newSchool, setNewSchool] = useState({
     name: "", slug: "", city: "", region: "", contactEmail: "", contactPhone: "",
     initialAdminName: "", initialAdminEmail: "", initialAdminPassword: "",
@@ -647,6 +687,7 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
     setTenantDraft({
       name: tenant.name, slug: tenant.slug, city: tenant.city, region: tenant.region,
       contactEmail: tenant.contactEmail, contactPhone: tenant.contactPhone,
+      adminEmail: tenant.adminEmail || "", adminPassword: "", logoUrl: tenant.logoUrl || "",
     });
   }
 
@@ -837,7 +878,24 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
                 {([
                   ["name", "schoolName"], ["slug", "urlSlug"], ["city", "city"], ["region", "region"],
                   ["contactEmail", "contactEmail"], ["contactPhone", "contactPhone"],
-                ] as const).map(([key, label]) => <label className="field" key={key}><span>{t(label)}</span><input required={key === "name" || key === "slug"} value={String(tenantDraft[key] ?? "")} onChange={(event) => setTenantDraft((current) => ({ ...current, [key]: event.target.value }))} /></label>)}
+                  ["adminEmail", "administratorEmail"], ["adminPassword", "newPassword"],
+                ] as const).map(([key, label]) => <label className="field" key={key}><span>{t(label)}</span><input required={key === "name" || key === "slug"} type={key === "adminPassword" ? "password" : key === "adminEmail" ? "email" : "text"} minLength={key === "adminPassword" ? 12 : undefined} autoComplete={key === "adminPassword" ? "new-password" : key === "adminEmail" ? "email" : undefined} value={String(tenantDraft[key] ?? "")} onChange={(event) => setTenantDraft((current) => ({ ...current, [key]: event.target.value }))} /></label>)}
+              </div>
+              <div className="platform-school-logo-edit">
+                <span className="settings-logo-preview">{tenantDraft.logoUrl ? <img src={secureFileUrl(tenantDraft.logoUrl)} alt={t("institutionLogo")} /> : <LibraryBig size={20} />}</span>
+                <span>{t("institutionLogo")}</span>
+                <label className="button settings-logo-upload">{t("uploadLogo")}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy} onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  setBusy(true);
+                  setError("");
+                  void uploadLibraryLogo(file, "/platform/upload").then((logoUrl) => setTenantDraft((current) => ({ ...current, logoUrl })))
+                    .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : t("logoUploadError")))
+                    .finally(() => setBusy(false));
+                }} /></label>
+                <button type="button" className="button button-danger" disabled={busy || !tenantDraft.logoUrl}
+                  onClick={() => setTenantDraft((current) => ({ ...current, logoUrl: "" }))}>{t("removeLogo")}</button>
               </div>
               <button type="submit" className="button button-primary" disabled={busy}>{busy ? t("saving") : t("saveSchoolProfile")}</button>
             </form>}
@@ -885,6 +943,12 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
               </label>)}
               <label className="field platform-field-wide"><span>{t("aboutSectionText")}</span><textarea rows={3} value={settingsDraft.aboutText} onChange={(event) => updateSetting("aboutText", event.target.value)} /></label>
             </div>
+            <BrandColorEditor title={t("landingPageColors")} colors={settingsDraft.landingColors}
+              onChange={(landingColors) => updateSetting("landingColors", landingColors)}
+              onReset={() => updateSetting("landingColors", DEFAULT_BRAND_COLORS)} t={t} />
+            <BrandColorEditor title={t("loginPageColors")} colors={settingsDraft.loginColors}
+              onChange={(loginColors) => updateSetting("loginColors", loginColors)}
+              onReset={() => updateSetting("loginColors", DEFAULT_BRAND_COLORS)} t={t} />
             <button type="submit" className="button button-primary" disabled={busy}><Check size={14} />{busy ? t("saving") : t("saveGlobalSettings")}</button>
           </form>
         </section></div>}
@@ -925,6 +989,10 @@ function App() {
   const [loginPage, setLoginPage] = useState(() => window.location.pathname === "/login");
   const [activeTenantId, setActiveTenantId] = useState(() => localStorage.getItem("library-active-tenant"));
   const [page, setPage] = useState<Page>("dashboard");
+  const [reportMonth, setReportMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  });
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
@@ -1085,7 +1153,9 @@ function App() {
     setError("");
     try {
       if (page === "dashboard" || page === "reports") {
-        const dashboard = await api.get<Stats>("/dashboard");
+        const dashboard = await api.get<Stats>(page === "reports"
+          ? `/dashboard?month=${encodeURIComponent(reportMonth)}`
+          : "/dashboard");
         if (isCurrentLoad()) setStats(dashboard);
       } else if (page === "notifications") {
         const [activities, dashboard] = await Promise.all([
@@ -1140,7 +1210,7 @@ function App() {
     } finally {
       if (isCurrentLoad()) setLoading(false);
     }
-  }, [token, currentUser, activeTenantId, page, query, loanStatusFilter, mediaCategoryFilter, t]);
+  }, [token, currentUser, activeTenantId, page, query, loanStatusFilter, mediaCategoryFilter, reportMonth, t]);
 
   useEffect(() => {
     const debounce = ["books", "examSheets", "students", "staff", "idCards", "inventory", "media"].includes(page) ? 250 : 0;
@@ -1249,7 +1319,7 @@ function App() {
     };
     if (!loginPage) return <LandingPage settings={librarySettings} onLogin={openLogin}
       darkMode={darkMode} onToggleTheme={() => setDarkMode((enabled) => !enabled)} />;
-    return <Login logoUrl={librarySettings.logoUrl}
+    return <Login logoUrl={librarySettings.logoUrl} colors={librarySettings.loginColors}
       onLogin={(value, account) => { setApiTenantId(account.role === "SUPER_ADMIN" ? null : account.tenantId ?? null); setActiveTenantId(null); window.history.replaceState({}, "", "/"); setLoginPage(false); setToken(value); setCurrentUser(account); }} />;
   }
   if (sessionLoading || !currentUser) return <div className="loading-state">{t("loading")}</div>;
@@ -2000,7 +2070,7 @@ function App() {
         {page === "dashboard" && <Dashboard stats={stats} loading={loading} libraryName={librarySettings.libraryName} t={t} onNavigate={setPage} />}
         {page === "notifications" && <NotificationsPage records={activityRecords} stats={stats} loading={loading} online={online}
           clearedIds={clearedNotificationIds} onClear={clearNotifications} t={t} onNavigate={setPage} />}
-        {page === "reports" && <Reports stats={stats} loading={loading} libraryName={librarySettings.libraryName} t={t} />}
+        {page === "reports" && <Reports stats={stats} loading={loading} libraryName={librarySettings.libraryName} month={reportMonth} onMonthChange={setReportMonth} t={t} />}
         {page === "borrowerSummary" && <BorrowingSummaryPage t={t} />}
         {page === "idCards" && <IDCardsPage records={records} loading={loading} query={query} setQuery={setQuery}
           libraryName={librarySettings.libraryName} logoUrl={librarySettings.logoUrl} t={t} />}
@@ -2666,16 +2736,32 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
           <PortalMediaSection media={media} loading={loading.media} onOpen={openMedia} t={t} />
         </>}
         {tab === "digitalMedia" && <>
-          <div className="media-category-tabs portal-media-category-tabs" role="tablist" aria-label={t("filterByType")}>
+          {mediaTypeFilter === "ALL" ? <section className="portal-media-picker" aria-labelledby="portal-media-picker-title">
+            <div className="portal-media-picker-heading"><div><h2 id="portal-media-picker-title">{t("chooseMediaType")}</h2><p>{t("digitalResourcesHelp")}</p></div></div>
+            <div className="portal-media-type-grid">
             {([
               ["PDF", FileText, "pdfDocuments"],
               ["AUDIO", FileAudio, "audioFiles"],
               ["VIDEO", Play, "videos"],
-            ] as const).map(([type, Icon, label]) => <button key={type} type="button" role="tab" aria-selected={mediaTypeFilter === type}
-              className={`media-category-tab ${mediaTypeFilter === type ? "active" : ""}`}
-              onClick={() => setMediaTypeFilter(mediaTypeFilter === type ? "ALL" : type)}>
-              <Icon size={17} /><span>{t(label)}</span>
+            ] as const).map(([type, Icon, label]) => <button key={type} type="button" className="portal-media-type-card"
+              onClick={() => { setMediaTypeFilter(type); setQuery(""); }}>
+              <span className="portal-media-type-icon"><Icon size={21} /></span><span className="portal-media-type-copy"><strong>{t(label)}</strong><small>{allDigitalMediaItems.filter((item) => portalMediaType(item) === type).length} {t("resources")}</small></span><ChevronRight size={17} />
             </button>)}
+            </div>
+          </section> : <>
+          <div className="portal-media-selected-toolbar">
+            <button type="button" className="button" onClick={() => { setMediaTypeFilter("ALL"); setQuery(""); }}><ArrowLeft size={14} />{t("backToMediaTypes")}</button>
+            <div className="media-category-tabs portal-media-category-tabs" role="tablist" aria-label={t("switchMediaType")}>
+              {([
+                ["PDF", FileText, "pdfDocuments"],
+                ["AUDIO", FileAudio, "audioFiles"],
+                ["VIDEO", Play, "videos"],
+              ] as const).map(([type, Icon, label]) => <button key={type} type="button" role="tab" aria-selected={mediaTypeFilter === type}
+                className={`media-category-tab ${mediaTypeFilter === type ? "active" : ""}`}
+                onClick={() => { setMediaTypeFilter(type); setQuery(""); }}>
+                <Icon size={17} /><span>{t(label)}</span>
+              </button>)}
+            </div>
           </div>
           <section className="panel portal-search-panel">
             <label className="table-search"><Search size={14} /><input aria-label={t("searchDigitalMedia")} placeholder={t("searchDigitalMedia")} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
@@ -2689,6 +2775,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
             {["ALL", ...videoGradeCategories].map((grade) => <button key={grade} type="button" className={`resource-category-box ${videoGradeFilter === grade ? "active" : ""}`} aria-pressed={videoGradeFilter === grade} onClick={() => setVideoGradeFilter(grade)}>{grade === "ALL" ? t("allGrades") : grade}</button>)}
           </div>}
           <PortalMediaSection media={filteredDigitalMediaItems} loading={loading.catalog || loading.media} onOpen={openMedia} t={t} viewMode={portalViewMode} />
+          </>}
         </>}
         {tab === "notifications" && <section className="portal-notifications" aria-label={t("notifications")}>
           <div className="page-heading"><div><div className="eyebrow">{t(user.patronType === "TEACHER" ? "teacherPortal" : "studentPortal")}</div><h2 className="page-title">{t("notifications")}</h2><p className="page-description">{t("portalNotificationsDescription")}</p></div></div>
@@ -3465,7 +3552,12 @@ function BorrowingSummaryPage({ t }: { t: (key: string) => string }) {
   </div>;
 }
 
-function Reports({ stats, loading, libraryName, t }: { stats: Stats | null; loading: boolean; libraryName: string; t: (key: string) => string }) {
+function Reports({ stats, loading, libraryName, month, onMonthChange, t }: {
+  stats: Stats | null; loading: boolean; libraryName: string; month: string;
+  onMonthChange: (month: string) => void; t: (key: string) => string;
+}) {
+  const now = new Date();
+  const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const values = [
     { title: "booksInCollection", value: stats?.totalBooks ?? "—", icon: BookOpen, note: t("totalBooks") },
     { title: "totalExamSheets", value: stats?.totalExamSheets ?? "—", icon: FileText, note: t("totalExamSheets") },
@@ -3474,7 +3566,7 @@ function Reports({ stats, loading, libraryName, t }: { stats: Stats | null; load
     { title: "overdueRate", value: stats?.totalBooks ? `${Math.round((stats.overdueBooks / stats.totalBooks) * 100)}%` : "—", icon: Activity, note: t("overdue") },
   ];
   return <>
-    <div className="page-heading"><div><div className="eyebrow">{libraryName} · {t("reports")}</div><h1 className="page-title">{t("reportSummary")}</h1><p className="page-description">{t("reportDescription")}</p></div><button className="button" onClick={() => window.print()}><Download size={13} />{t("export")}</button></div>
+    <div className="page-heading"><div><div className="eyebrow">{libraryName} · {t("reports")}</div><h1 className="page-title">{t("reportSummary")}</h1><p className="page-description">{t("reportDescription")}</p></div><div className="report-heading-actions"><label className="report-month-filter"><span>{t("month")}</span><input type="month" value={month} max={currentMonth} onChange={(event) => { if (/^\d{4}-(0[1-9]|1[0-2])$/.test(event.target.value)) onMonthChange(event.target.value); }} /></label><button className="button" onClick={() => window.print()}><Download size={13} />{t("export")}</button></div></div>
     <div className="report-grid">{values.map(({ title, value, icon: Icon, note }) => <section className="panel report-card" key={title}><div className="stat-top"><div className="panel-title">{t(title)}</div><div className="stat-icon" style={{ background: "#eaf2ee", color: "#52876f" }}><Icon size={15} /></div></div><div className="report-number">{loading ? "…" : value}</div><div className="report-note">{note}</div></section>)}</div>
     <div style={{ height: 14 }} />
     <section className="panel"><div className="panel-head"><div><div className="panel-title">{t("monthlyBorrowing")}</div><div className="panel-subtitle">{t("chartsNote")}</div></div></div><div style={{ height: 270, padding: "8px 18px 18px" }}><ResponsiveContainer width="100%" height="100%"><AreaChart data={localizeMonths(stats?.borrowingTrends || [])} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}><CartesianGrid stroke="#f0f2f1" vertical={false} /><XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fill: "#a4abad", fontSize: 9 }} /><YAxis tickLine={false} axisLine={false} tick={{ fill: "#a4abad", fontSize: 9 }} /><Tooltip /><Area type="monotone" dataKey="borrowed" stroke="#518970" fill="#edf5ef" /><Area type="monotone" dataKey="returned" stroke="#d2a66a" fill="transparent" /></AreaChart></ResponsiveContainer></div></section>

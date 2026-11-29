@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowRight, ArrowUpRight, BookOpen, Globe2, Languages, LibraryBig, Mail, Menu, Moon, Phone,
@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import i18n, { getCurrentLanguage, getSafeTranslation } from "./i18n";
-import { normalizeLibrarySettings, PLATFORM_NAME, type LibrarySettings } from "./SettingsContext";
+import { contrastingText, normalizeLibrarySettings, PLATFORM_NAME, type LibrarySettings } from "./SettingsContext";
 
 type PublicBook = {
   id: string;
@@ -73,7 +73,12 @@ export function LandingPage({ settings: incomingSettings, onLogin, darkMode, onT
     return settings.englishText[key] || value;
   };
 
-  return <main className="landing-page">
+  return <main className="landing-page" style={{
+    "--landing-primary": settings.landingColors.primary,
+    "--landing-secondary": settings.landingColors.secondary,
+    "--landing-primary-text": contrastingText(settings.landingColors.primary),
+    "--landing-secondary-text": contrastingText(settings.landingColors.secondary),
+  } as CSSProperties}>
     <div className="landing-grid-overlay" aria-hidden="true" />
     {settings.announcement && <div className="landing-announcement"><Sparkles size={14} /><span>{localizeSetting("announcement", settings.announcement, "")}</span></div>}
     <header className="landing-nav">

@@ -294,6 +294,8 @@ model LibrarySetting {
   contactEmail    String   @default("")
   announcement    String   @default("")
   footerCopyright String   @default("MADE BY NATNAEL MESELE")
+  landingColors   String   @default("{\"primary\":\"#315d49\",\"secondary\":\"#d2a66a\"}")
+  loginColors     String   @default("{\"primary\":\"#315d49\",\"secondary\":\"#d2a66a\"}")
   updatedAt       DateTime @updatedAt
 }
 

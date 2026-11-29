@@ -40,6 +40,7 @@ const allowedOrigins = new Set([
 const defaultFinePerDay = Number(process.env.FINE_PER_DAY || 5);
 const platformName = "Libra";
 const defaultInstitutionName = "Yeka D/M/K/Mihret School Library";
+const defaultBrandColors = { primary: "#315d49", secondary: "#d2a66a" };
 const asyncRoute = (handler: (req: AuthRequest, res: Response) => Promise<unknown>) =>
   (req: AuthRequest, res: Response, next: NextFunction) => { void handler(req, res).catch(next); };
 const settingsRoute = (handler: (req: AuthRequest, res: Response) => Promise<unknown>) =>
@@ -65,6 +66,21 @@ function logLibrarySettingsSchemaMismatch(error: Prisma.PrismaClientKnownRequest
     "LibrarySetting schema mismatch (Prisma P2022). Apply pending migrations with `npx prisma migrate deploy`.",
     { tenantId, column: error.meta?.column },
   );
+}
+function parseBrandColors(value: string | null | undefined): { primary: string; secondary: string } {
+  if (!value) return defaultBrandColors;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return defaultBrandColors;
+    const colors = parsed as Record<string, unknown>;
+    const validColor = (color: unknown) =>
+      typeof color === "string" && /^#[\da-f]{6}$/i.test(color) ? color.toLowerCase() : null;
+    const primary = validColor(colors.primary);
+    const secondary = validColor(colors.secondary);
+    return primary && secondary ? { primary, secondary } : defaultBrandColors;
+  } catch {
+    return defaultBrandColors;
+  }
 }
 async function readLibrarySettings(tenantId: string): Promise<{ settings: LibrarySettingsRecord; schemaMismatch: boolean }> {
   try {
@@ -156,6 +172,8 @@ app.get("/api/public/settings", settingsRoute(async (_req, res) => {
     contactEmail: settings?.contactEmail || "",
     announcement: settings?.announcement || "",
     footerCopyright: settings?.footerCopyright || "MADE BY NATNAEL MESELE",
+    landingColors: parseBrandColors(settings?.landingColors),
+    loginColors: parseBrandColors(settings?.loginColors),
     defaultLanguage: settings?.defaultLanguage || "en",
     finePerDay: settings?.finePerDay ?? defaultFinePerDay,
     englishText: settings ? JSON.parse(settings.englishText) : {},
@@ -394,6 +412,8 @@ const getAdminSettings = settingsRoute(async (req, res) => {
     contactEmail: settings?.contactEmail || "",
     announcement: settings?.announcement || "",
     footerCopyright: settings?.footerCopyright || "MADE BY NATNAEL MESELE",
+    landingColors: parseBrandColors(settings?.landingColors),
+    loginColors: parseBrandColors(settings?.loginColors),
     defaultLanguage: settings?.defaultLanguage || "en",
     finePerDay: settings?.finePerDay ?? defaultFinePerDay,
     englishText: settings ? JSON.parse(settings.englishText) : {},
@@ -517,14 +537,33 @@ const saveAdminSettings = settingsRoute(async (req, res) => {
     defaultLanguage,
     finePerDay: currentFinePerDay, englishText: JSON.stringify(englishText),
     amharicText: JSON.stringify(amharicText), omText: JSON.stringify(omText), ...landingSettings,
+    landingColors: current?.landingColors ?? JSON.stringify(defaultBrandColors),
+    loginColors: current?.loginColors ?? JSON.stringify(defaultBrandColors),
   };
+  if (isPlatformAdmin) {
+    for (const key of ["landingColors", "loginColors"] as const) {
+      const requested = req.body[key];
+      if (requested === undefined) continue;
+      if (!requested || typeof requested !== "object" || Array.isArray(requested)) {
+        res.status(400).json({ error: `${key} must contain primary and secondary hex colors.` });
+        return;
+      }
+      const colors = requested as Record<string, unknown>;
+      if (typeof colors.primary !== "string" || !/^#[\da-f]{6}$/i.test(colors.primary) ||
+          typeof colors.secondary !== "string" || !/^#[\da-f]{6}$/i.test(colors.secondary)) {
+        res.status(400).json({ error: `${key} colors must be valid six-digit hex values.` });
+        return;
+      }
+      data[key] = JSON.stringify({ primary: colors.primary.toLowerCase(), secondary: colors.secondary.toLowerCase() });
+    }
+  }
   const settings = await prisma.librarySetting.upsert({
     where: { tenantId },
     create: { ...data, tenantId },
     update: data,
   });
   await audit(req, "UPDATE", "LIBRARY_SETTINGS", settings.id);
-  res.json({ libraryName: canUpdatePortalName ? platformName : settings.libraryName, appTitle: settings.appTitle, ...landingSettings, defaultLanguage: settings.defaultLanguage, finePerDay: settings.finePerDay, englishText, amharicText, omText });
+  res.json({ libraryName: canUpdatePortalName ? platformName : settings.libraryName, appTitle: settings.appTitle, ...landingSettings, landingColors: parseBrandColors(settings.landingColors), loginColors: parseBrandColors(settings.loginColors), defaultLanguage: settings.defaultLanguage, finePerDay: settings.finePerDay, englishText, amharicText, omText });
 });
 
 app.route("/api/admin/settings")
@@ -548,9 +587,15 @@ app.get("/api/platform/overview", requirePlatformAdmin, platformRoute(async (_re
 app.get("/api/platform/tenants", requirePlatformAdmin, platformRoute(async (_req, res) => {
   const tenants = await prisma.tenant.findMany({
     orderBy: { createdAt: "desc" },
-    include: { _count: { select: { books: true, patrons: true, users: true } } },
+    include: {
+      _count: { select: { books: true, patrons: true, users: true } },
+      users: { where: { role: "ADMIN" }, orderBy: { createdAt: "asc" }, take: 1, select: { email: true } },
+      settings: { select: { logoUrl: true } },
+    },
   });
-  res.json(tenants);
+  res.json(tenants.map(({ users, settings, ...tenant }) => ({
+    ...tenant, adminEmail: users[0]?.email || "", logoUrl: settings?.logoUrl || "",
+  })));
 }));
 
 app.post("/api/platform/tenants", requirePlatformAdmin, platformRoute(async (req, res) => {
@@ -611,6 +656,10 @@ app.post("/api/platform/tenants", requirePlatformAdmin, platformRoute(async (req
 }));
 
 app.put("/api/platform/tenants/:id", requirePlatformAdmin, platformRoute(async (req, res) => {
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+    res.status(400).json({ error: "A valid school update is required." });
+    return;
+  }
   const body = req.body as Record<string, unknown>;
   const data: Prisma.TenantUpdateInput = {};
   if (body.name !== undefined) {
@@ -647,13 +696,70 @@ app.put("/api/platform/tenants/:id", requirePlatformAdmin, platformRoute(async (
     res.status(400).json({ error: "Enter a valid contact email address." });
     return;
   }
+  const adminEmail = body.adminEmail === undefined || body.adminEmail === ""
+    ? undefined
+    : typeof body.adminEmail === "string" ? body.adminEmail.trim().toLowerCase() : null;
+  const adminPassword = body.adminPassword === undefined || body.adminPassword === ""
+    ? undefined
+    : typeof body.adminPassword === "string" ? body.adminPassword : null;
+  if (adminEmail === null || (adminEmail !== undefined &&
+      (adminEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)))) {
+    res.status(400).json({ error: "Enter a valid school administrator login email address." });
+    return;
+  }
+  if (adminPassword === null || (adminPassword !== undefined &&
+      (adminPassword.length < 12 || Buffer.byteLength(adminPassword, "utf8") > 72))) {
+    res.status(400).json({ error: "A new administrator password must contain at least 12 characters and no more than 72 UTF-8 bytes." });
+    return;
+  }
+  const logoUrl = body.logoUrl === undefined
+    ? undefined
+    : typeof body.logoUrl === "string" ? body.logoUrl.trim() : null;
+  if (logoUrl === null || (logoUrl && logoUrl.length > 2048)) {
+    res.status(400).json({ error: "School logo URL must be a valid secure URL of at most 2048 characters." });
+    return;
+  }
+  if (logoUrl) {
+    try {
+      if (new URL(logoUrl).protocol !== "https:") throw new Error();
+    } catch {
+      res.status(400).json({ error: "School logo URL must use HTTPS." });
+      return;
+    }
+  }
   try {
-    const tenant = await prisma.tenant.update({ where: { id: req.params.id }, data });
-    await audit(req, "UPDATE", "TENANT", tenant.id, { active: tenant.active });
+    const tenant = await prisma.$transaction(async (transaction) => {
+      const updatedTenant = await transaction.tenant.update({ where: { id: req.params.id }, data });
+      if (logoUrl !== undefined) {
+        await transaction.librarySetting.upsert({
+          where: { tenantId: updatedTenant.id },
+          create: { tenantId: updatedTenant.id, libraryName: updatedTenant.name, logoUrl },
+          update: { logoUrl },
+        });
+      }
+      if (adminEmail !== undefined || adminPassword !== undefined) {
+        const administrator = await transaction.user.findFirst({
+          where: { tenantId: updatedTenant.id, role: "ADMIN" },
+          orderBy: { createdAt: "asc" },
+          select: { id: true },
+        });
+        if (!administrator) throw new ApiError(404, "School administrator account not found.");
+        const accountUpdate: Prisma.UserUpdateInput = {};
+        if (adminEmail !== undefined) accountUpdate.email = adminEmail;
+        if (adminPassword !== undefined) accountUpdate.passwordHash = await bcrypt.hash(adminPassword, 12);
+        await transaction.user.update({ where: { id: administrator.id }, data: accountUpdate });
+      }
+      return updatedTenant;
+    });
+    await audit(req, "UPDATE", "TENANT", tenant.id, {
+      active: tenant.active,
+      administratorCredentialsUpdated: adminEmail !== undefined || adminPassword !== undefined,
+      schoolLogoUpdated: logoUrl !== undefined,
+    });
     res.json(tenant);
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      throw new ApiError(409, "A school with that slug already exists.");
+      throw new ApiError(409, "That school slug or administrator email is already in use.");
     }
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
       throw new ApiError(404, "School not found.");
@@ -672,17 +778,27 @@ app.get("/api/portal/me", asyncRoute(async (req, res) => {
   res.json(patron);
 }));
 
-app.get("/api/dashboard", requireStaff, asyncRoute(async (_req, res) => {
+app.get("/api/dashboard", requireStaff, asyncRoute(async (req, res) => {
   const now = new Date();
   const today = new Date(now);
   today.setUTCHours(0, 0, 0, 0);
   const startMonth = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+  const requestedMonth = typeof req.query.month === "string" ? req.query.month : undefined;
+  if (requestedMonth !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth)) {
+    res.status(400).json({ error: "Select a valid report month." });
+    return;
+  }
+  const reportStart = requestedMonth
+    ? new Date(Number(requestedMonth.slice(0, 4)), Number(requestedMonth.slice(5, 7)) - 1, 1)
+    : new Date(now.getFullYear(), now.getMonth(), 1);
+  const reportEnd = new Date(reportStart.getFullYear(), reportStart.getMonth() + 1, 1);
+  const trendStart = requestedMonth ? reportStart : startMonth;
   const [totalBooks, totalExamSheets, available, activeStudents, borrowersThisMonth, activeItems, overdueItems, recent, popularItems, returnedRecent, paidFine, bookCategoryGroups] = await Promise.all([
     prisma.book.aggregate({ _sum: { copies: true } }),
     prisma.examSheet.aggregate({ _sum: { copies: true } }),
     prisma.book.aggregate({ _sum: { availableCopies: true } }),
     prisma.patron.count({ where: { type: "STUDENT", active: true } }),
-    prisma.loan.groupBy({ by: ["patronId"], where: { issuedAt: { gte: new Date(now.getFullYear(), now.getMonth(), 1) } } }),
+    prisma.loan.groupBy({ by: ["patronId"], where: { issuedAt: { gte: reportStart, lt: reportEnd } } }),
     prisma.loanItem.count({ where: { bookId: { not: null }, returnedAt: null } }),
     prisma.loanItem.count({ where: { bookId: { not: null }, returnedAt: null, loan: { dueDate: { lt: today } } } }),
     prisma.loanItem.findMany({
@@ -693,11 +809,13 @@ app.get("/api/dashboard", requireStaff, asyncRoute(async (_req, res) => {
       by: ["bookId"], _count: { bookId: true }, where: { bookId: { not: null }, loan: { issuedAt: { gte: startMonth } } },
       orderBy: { _count: { bookId: "desc" } }, take: 500,
     }),
-    prisma.loanItem.findMany({ where: { bookId: { not: null }, loan: { issuedAt: { gte: startMonth } } }, select: { loan: { select: { issuedAt: true } }, returnedAt: true } }),
-    prisma.finePayment.aggregate({ _sum: { amount: true } }),
+    prisma.loanItem.findMany({ where: { bookId: { not: null }, loan: { issuedAt: { gte: trendStart, ...(requestedMonth ? { lt: reportEnd } : {}) } } }, select: { loan: { select: { issuedAt: true } }, returnedAt: true } }),
+    prisma.finePayment.aggregate({ where: requestedMonth ? { paidAt: { gte: reportStart, lt: reportEnd } } : undefined, _sum: { amount: true } }),
     prisma.book.groupBy({ by: ["category"], _sum: { copies: true } }),
   ]);
-  const months = Array.from({ length: 6 }, (_, offset) => {
+  const months = requestedMonth
+    ? [{ date: reportStart, month: reportStart.toLocaleString("en", { month: "short" }), borrowed: 0, returned: 0 }]
+    : Array.from({ length: 6 }, (_, offset) => {
     const date = new Date(now.getFullYear(), now.getMonth() - 5 + offset, 1);
     return { date, month: date.toLocaleString("en", { month: "short" }), borrowed: 0, returned: 0 };
   });

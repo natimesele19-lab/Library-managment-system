@@ -9,7 +9,7 @@ import express, { type NextFunction, type Request, type RequestHandler, type Res
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import jwt from "jsonwebtoken";
-import webpush from "web-push";
+import { sendNotification, setVapidDetails } from "web-push";
 import { v2 as cloudinary, type UploadApiResponse } from "cloudinary";
 import multer from "multer";
 import { PDFDocument } from "pdf-lib";
@@ -57,11 +57,11 @@ async function sendSchoolPush(schoolId: string, target: Prisma.PushSubscriptionW
     return;
   }
   try {
-    webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+    setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
     const subscriptions = await prisma.pushSubscription.findMany({ where: { schoolId, ...target } });
     await Promise.all(subscriptions.map(async (subscription) => {
       try {
-        await webpush.sendNotification({
+        await sendNotification({
           endpoint: subscription.endpoint,
           keys: { p256dh: subscription.p256dh, auth: subscription.auth },
         }, JSON.stringify({ ...payload, icon: "/library-icon.svg" }));

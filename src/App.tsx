@@ -2258,7 +2258,8 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   const [media, setMedia] = useState<Row[]>([]);
   const [query, setQuery] = useState("");
   const [bookCategories, setBookCategories] = useState<string[]>([]);
-  const [bookCategoryFilter, setBookCategoryFilter] = useState("ALL");
+  const [examSheetCategories, setExamSheetCategories] = useState<string[]>([]);
+  const [catalogCategoryFilter, setCatalogCategoryFilter] = useState("ALL");
   const [catalogTypeFilter, setCatalogTypeFilter] = useState<"ALL" | "BOOK" | "EXAM_SHEET">("ALL");
   const [mediaTypeFilter, setMediaTypeFilter] = useState<"ALL" | PortalMediaType>("ALL");
   const [pdfCategoryFilter, setPdfCategoryFilter] = useState("ALL");
@@ -2310,7 +2311,9 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       if (query.trim()) params.set("search", query.trim());
       const search = params.toString();
       const booksParams = new URLSearchParams(params);
-      if (bookCategoryFilter !== "ALL") booksParams.set("category", bookCategoryFilter);
+      if (catalogTypeFilter !== "EXAM_SHEET" && catalogCategoryFilter !== "ALL") {
+        booksParams.set("category", catalogCategoryFilter);
+      }
       void Promise.all([
         api.get<Row[]>(`/books?${booksParams.toString()}`),
         api.get<Row[]>(`/exam-sheets?${search}`),
@@ -2328,12 +2331,25 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       });
     }, 200);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [query, bookCategoryFilter, t]);
+  }, [query, catalogCategoryFilter, catalogTypeFilter, t]);
 
   useEffect(() => {
     let cancelled = false;
     void api.get<string[]>("/books/categories").then((categories) => {
       if (!cancelled) setBookCategories(categories);
+    }).catch((cause: unknown) => {
+      if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline"));
+    });
+    return () => { cancelled = true; };
+  }, [t]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.get<Row[]>("/exam-sheets").then((sheets) => {
+      if (cancelled) return;
+      const categories = [...new Set(sheets.map((sheet) => toText(sheet.category).trim()).filter(Boolean))]
+        .sort((left, right) => left.localeCompare(right));
+      setExamSheetCategories(categories);
     }).catch((cause: unknown) => {
       if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline"));
     });
@@ -2392,9 +2408,11 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   const filteredCatalogItems = catalogTypeFilter === "ALL"
     ? catalogItems
     : catalogItems.filter((item) => item.catalogType === catalogTypeFilter);
-  const categoryFilteredCatalogItems = bookCategoryFilter === "ALL"
+  const categoryFilteredCatalogItems = catalogCategoryFilter === "ALL"
     ? filteredCatalogItems
-    : filteredCatalogItems.filter((item) => item.catalogType === "BOOK" && toText(item.category).trim() === bookCategoryFilter);
+    : filteredCatalogItems.filter((item) => item.catalogType === (catalogTypeFilter === "EXAM_SHEET" ? "EXAM_SHEET" : "BOOK") &&
+      toText(item.category).trim() === catalogCategoryFilter);
+  const catalogCategoryOptions = catalogTypeFilter === "EXAM_SHEET" ? examSheetCategories : bookCategories;
   const catalogPageCount = Math.max(1, Math.ceil(categoryFilteredCatalogItems.length / catalogPageSize));
   const currentCatalogPage = Math.min(catalogPage, catalogPageCount);
   const pageCatalogItems = categoryFilteredCatalogItems.slice((currentCatalogPage - 1) * catalogPageSize, currentCatalogPage * catalogPageSize);
@@ -2442,7 +2460,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
 
   useEffect(() => {
     setCatalogPage(1);
-  }, [query, catalogTypeFilter, bookCategoryFilter]);
+  }, [query, catalogTypeFilter, catalogCategoryFilter]);
   useEffect(() => setReservationPage(1), [reservations]);
 
   function markPortalNotificationsRead() {
@@ -2709,9 +2727,12 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         {tab === "catalog" && <>
           <section className="panel portal-search-panel"><label className="table-search"><Search size={14} /><input aria-label={t("searchCatalog")} placeholder={t("searchCatalog")} value={query} onChange={(event) => setQuery(event.target.value)} /></label><select aria-label={t("filterCatalogType")} className="select-control" value={catalogTypeFilter} onChange={(event) => {
             const value = event.target.value;
-            if (value === "ALL" || value === "BOOK" || value === "EXAM_SHEET") setCatalogTypeFilter(value);
-          }}><option value="ALL">{t("allItems")}</option><option value="BOOK">{t("booksOnly")}</option><option value="EXAM_SHEET">{t("examSheetsOnly")}</option></select><select aria-label={t("filterByCategory")} className="select-control" value={bookCategoryFilter} onChange={(event) => setBookCategoryFilter(event.target.value)}>
-            <option value="ALL">{t("allCategories")}</option>{bookCategories.map((category) => <option key={category} value={category}>{category}</option>)}
+            if (value === "ALL" || value === "BOOK" || value === "EXAM_SHEET") {
+              setCatalogCategoryFilter("ALL");
+              setCatalogTypeFilter(value);
+            }
+          }}><option value="ALL">{t("allItems")}</option><option value="BOOK">{t("booksOnly")}</option><option value="EXAM_SHEET">{t("examSheetsOnly")}</option></select><select aria-label={t("filterByCategory")} className="select-control" value={catalogCategoryFilter} onChange={(event) => setCatalogCategoryFilter(event.target.value)}>
+            <option value="ALL">{t("allCategories")}</option>{catalogCategoryOptions.map((category) => <option key={category} value={category}>{category}</option>)}
           </select><span>{categoryFilteredCatalogItems.length} {t("catalogItems").toLowerCase()}</span><ViewModeToggle mode={portalViewMode} onChange={setPortalViewMode} t={t} /></section>
           {loading.catalog ? <div className="loading-state">{t("loading")}</div> : categoryFilteredCatalogItems.length ? <div className={`portal-book-grid ${portalViewMode === "list" ? "is-list" : ""}`}>{pageCatalogItems.map((item) => {
             const isBook = item.catalogType === "BOOK";

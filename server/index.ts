@@ -9,6 +9,7 @@ import express, { type NextFunction, type Request, type RequestHandler, type Res
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import jwt from "jsonwebtoken";
+import webpush from "web-push";
 import { v2 as cloudinary, type UploadApiResponse } from "cloudinary";
 import multer from "multer";
 import { PDFDocument } from "pdf-lib";
@@ -43,6 +44,75 @@ const defaultInstitutionName = "Yeka D/M/K/Mihret School Library";
 const defaultBrandColors = { primary: "#315d49", secondary: "#d2a66a" };
 const asyncRoute = (handler: (req: AuthRequest, res: Response) => Promise<unknown>) =>
   (req: AuthRequest, res: Response, next: NextFunction) => { void handler(req, res).catch(next); };
+const vapidConfiguration = () => ({
+  publicKey: process.env.VAPID_PUBLIC_KEY?.trim() || "",
+  privateKey: process.env.VAPID_PRIVATE_KEY?.trim() || "",
+  subject: process.env.VAPID_SUBJECT?.trim() || "",
+});
+type PushPayload = { title: string; body: string; url?: string };
+async function sendSchoolPush(schoolId: string, target: Prisma.PushSubscriptionWhereInput, payload: PushPayload): Promise<void> {
+  const vapid = vapidConfiguration();
+  if (!vapid.publicKey || !vapid.privateKey || !vapid.subject) {
+    console.warn("Web Push is disabled because VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, or VAPID_SUBJECT is missing.");
+    return;
+  }
+  try {
+    webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+    const subscriptions = await prisma.pushSubscription.findMany({ where: { schoolId, ...target } });
+    await Promise.all(subscriptions.map(async (subscription) => {
+      try {
+        await webpush.sendNotification({
+          endpoint: subscription.endpoint,
+          keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+        }, JSON.stringify({ ...payload, icon: "/library-icon.svg" }));
+      } catch (error) {
+        const statusCode = error && typeof error === "object" && "statusCode" in error &&
+          typeof error.statusCode === "number" ? error.statusCode : undefined;
+        if (statusCode === 404 || statusCode === 410) {
+          await prisma.pushSubscription.deleteMany({ where: { id: subscription.id, schoolId } });
+        } else {
+          console.error("Web Push delivery failed.", { schoolId, statusCode });
+        }
+      }
+    }));
+  } catch (error) {
+    console.error("Unable to send school Web Push notification.", { schoolId, error });
+  }
+}
+async function notifyNewReservation(schoolId: string, patronId: string, itemKind: string, itemTitle: string): Promise<void> {
+  try {
+    const [patron, school] = await Promise.all([
+      prisma.patron.findUnique({ where: { id: patronId }, select: { name: true } }),
+      prisma.tenant.findUnique({ where: { id: schoolId }, select: { name: true } }),
+    ]);
+    await sendSchoolPush(schoolId, { role: { in: ["ADMIN", "LIBRARIAN"] } }, {
+      title: "New reservation request",
+      body: `${itemKind} "${itemTitle}" was requested by ${patron?.name || "a borrower"} at ${school?.name || "your school"}.`,
+      url: "/",
+    });
+  } catch (error) {
+    console.error("Unable to prepare reservation push notification.", { schoolId, error });
+  }
+}
+async function notifyReservationStatus(
+  schoolId: string,
+  userId: string | undefined,
+  status: "RESERVED" | "CANCELLED",
+  itemTitle: string,
+): Promise<void> {
+  if (!userId) return;
+  try {
+    const school = await prisma.tenant.findUnique({ where: { id: schoolId }, select: { name: true } });
+    const approved = status === "RESERVED";
+    await sendSchoolPush(schoolId, { userId }, {
+      title: approved ? "Reservation approved" : "Reservation cancelled",
+      body: `Your reservation for "${itemTitle}" was ${approved ? "approved" : "cancelled"} at ${school?.name || "your school"}.`,
+      url: "/",
+    });
+  } catch (error) {
+    console.error("Unable to prepare reservation status push notification.", { schoolId, error });
+  }
+}
 const settingsRoute = (handler: (req: AuthRequest, res: Response) => Promise<unknown>) =>
   (req: AuthRequest, res: Response, next: NextFunction) => {
     void handler(req, res).catch((error: unknown) => {
@@ -261,17 +331,69 @@ app.use("/api", authenticate, (req: AuthRequest, res: Response, next: NextFuncti
   runWithTenant(req.tenantId ?? null, () => {
     if (req.user?.role !== "MEMBER") { next(); return; }
     const memberRead = req.method === "GET" && (
-      ["/books", "/books/categories", "/exam-sheets", "/auth/me", "/portal/me", "/portal/loans", "/portal/reservations", "/media"].includes(req.path) ||
+      ["/books", "/books/categories", "/exam-sheets", "/auth/me", "/portal/me", "/portal/loans", "/portal/reservations", "/media", "/push/vapid-public-key"].includes(req.path) ||
       /^\/(books|exam-sheets)\/[^/]+\/file$/.test(req.path) ||
       /^\/media\/[^/]+\/file$/.test(req.path)
     );
     const memberReservation = req.method === "POST" &&
       (req.path === "/portal/reservations" || /^\/portal\/reservations\/[^/]+\/cancel$/.test(req.path));
+    const memberPushSubscription = (req.method === "POST" || req.method === "DELETE") &&
+      req.path === "/push/subscriptions";
     const memberPasswordChange = req.method === "POST" && req.path === "/portal/change-password";
-    if (memberRead || memberReservation || memberPasswordChange) { next(); return; }
+    if (memberRead || memberReservation || memberPushSubscription || memberPasswordChange) { next(); return; }
     res.status(403).json({ error: "This account cannot access staff library operations." });
   });
 });
+
+app.get("/api/push/vapid-public-key", asyncRoute(async (_req, res) => {
+  const vapid = vapidConfiguration();
+  const configured = Boolean(vapid.publicKey && vapid.privateKey && vapid.subject);
+  res.json({ publicKey: configured ? vapid.publicKey : null, configured });
+}));
+
+app.post("/api/push/subscriptions", asyncRoute(async (req, res) => {
+  const schoolId = req.tenantId;
+  const endpoint = typeof req.body.endpoint === "string" ? req.body.endpoint.trim() : "";
+  const keys = req.body.keys as Record<string, unknown> | undefined;
+  const p256dh = typeof keys?.p256dh === "string" ? keys.p256dh.trim() : "";
+  const auth = typeof keys?.auth === "string" ? keys.auth.trim() : "";
+  let validEndpoint = false;
+  try {
+    validEndpoint = new URL(endpoint).protocol === "https:";
+  } catch {
+    validEndpoint = false;
+  }
+  if (!schoolId || !req.user || !validEndpoint || endpoint.length > 2048 || !p256dh || !auth) {
+    res.status(400).json({ error: "A valid Web Push endpoint and subscription keys are required." });
+    return;
+  }
+  const existing = await prisma.pushSubscription.findUnique({
+    where: { endpoint },
+    select: { id: true, schoolId: true },
+  });
+  if (existing && existing.schoolId !== schoolId) {
+    res.status(409).json({ error: "This push endpoint is already registered to another school." });
+    return;
+  }
+  const data = { endpoint, p256dh, auth, schoolId, userId: req.user.id, role: req.user.role };
+  if (existing) {
+    await prisma.pushSubscription.update({ where: { id: existing.id, schoolId }, data });
+  } else {
+    await prisma.pushSubscription.create({ data });
+  }
+  res.status(204).end();
+}));
+
+app.delete("/api/push/subscriptions", asyncRoute(async (req, res) => {
+  const schoolId = req.tenantId;
+  const endpoint = typeof req.body.endpoint === "string" ? req.body.endpoint.trim() : "";
+  if (!schoolId || !req.user || !endpoint) {
+    res.status(400).json({ error: "A push endpoint is required." });
+    return;
+  }
+  await prisma.pushSubscription.deleteMany({ where: { endpoint, schoolId, userId: req.user.id } });
+  res.status(204).end();
+}));
 
 app.get("/api/auth/me", asyncRoute(async (req, res) => {
   const user = await prisma.user.findUnique({
@@ -959,12 +1081,12 @@ app.get("/api/exam-sheets", asyncRoute(async (req, res) => {
   }
   const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
   const where: Prisma.ExamSheetWhereInput = search ? { OR: [
-    { title: { contains: search } }, { subject: { contains: search } }, { grade: { contains: search } },
+    { title: { contains: search } }, { subject: { contains: search } }, { category: { contains: search } }, { grade: { contains: search } },
   ] } : {};
   if (req.user.role === "MEMBER") {
     const examSheets = await prisma.examSheet.findMany({
       where, orderBy: { title: "asc" },
-      select: { id: true, title: true, subject: true, grade: true, examYear: true, description: true, filePath: true, availableCopies: true },
+      select: { id: true, title: true, subject: true, category: true, grade: true, examYear: true, description: true, filePath: true, availableCopies: true },
     });
     res.json(examSheets);
     return;
@@ -982,7 +1104,7 @@ app.post("/api/exam-sheets", requireStaff, asyncRoute(async (req, res) => {
     return;
   }
   const examSheet = await prisma.examSheet.create({ data: {
-    title: body.title.trim(), subject: optionalText(body.subject), grade: optionalText(body.grade),
+    title: body.title.trim(), subject: optionalText(body.subject), category: optionalText(body.category), grade: optionalText(body.grade),
     examYear: optionalYear(body.examYear), description: optionalText(body.description), filePath: optionalText(body.filePath) || null, copies, availableCopies: copies,
   } });
   await audit(req, "CREATE", "EXAM_SHEET", examSheet.id);
@@ -994,7 +1116,7 @@ app.put("/api/exam-sheets/:id", requireStaff, asyncRoute(async (req, res) => {
   const current = await prisma.examSheet.findUnique({ where: { id: req.params.id } });
   if (!current) { res.status(404).json({ error: "Exam sheet not found." }); return; }
   const data: Prisma.ExamSheetUpdateInput = {};
-  for (const key of ["title", "subject", "grade", "description"] as const) {
+  for (const key of ["title", "subject", "category", "grade", "description"] as const) {
     if (key in body) {
       if (key === "title" && !requiredText(body[key])) { res.status(400).json({ error: "Exam sheet title is required." }); return; }
       Object.assign(data, { [key]: optionalText(body[key]) });
@@ -1473,6 +1595,15 @@ app.post("/api/portal/reservations", asyncRoute(async (req, res) => {
       examSheet: { select: { id: true, title: true, subject: true } },
     },
   });
+  if (req.tenantId) {
+    const item = reservation.book || reservation.examSheet;
+    await notifyNewReservation(
+      req.tenantId,
+      patronId,
+      isBook ? "Book" : "Exam sheet",
+      item?.title || "an item",
+    );
+  }
   res.status(201).json(reservation);
 }));
 
@@ -1484,6 +1615,18 @@ app.post("/api/portal/reservations/:id/cancel", asyncRoute(async (req, res) => {
     data: { status: "CANCELLED" },
   });
   if (!result.count) { res.status(404).json({ error: "Active reservation not found." }); return; }
+  const reservation = await prisma.bookReservation.findUnique({
+    where: { id: req.params.id },
+    select: { book: { select: { title: true } }, examSheet: { select: { title: true } } },
+  });
+  if (req.tenantId) {
+    await notifyReservationStatus(
+      req.tenantId,
+      req.user?.id,
+      "CANCELLED",
+      reservation?.book?.title || reservation?.examSheet?.title || "your item",
+    );
+  }
   res.json({ id: req.params.id, status: "CANCELLED" });
 }));
 
@@ -1609,6 +1752,18 @@ app.put("/api/reservations/:id", requireStaff, asyncRoute(async (req, res) => {
     },
   });
   await audit(req, "UPDATE", "BOOK_RESERVATION", reservation.id, { status });
+  if ((status === "RESERVED" || status === "CANCELLED") && req.tenantId) {
+    const reservingUser = await prisma.user.findFirst({
+      where: { patronId: reservation.patronId },
+      select: { id: true },
+    });
+    await notifyReservationStatus(
+      req.tenantId,
+      reservingUser?.id,
+      status,
+      reservation.book?.title || reservation.examSheet?.title || "your item",
+    );
+  }
   res.json(reservation);
 }));
 

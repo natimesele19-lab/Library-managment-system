@@ -20,6 +20,7 @@ export default defineConfig({
       ],
     },
     workbox: {
+      importScripts: ["/push-handlers.js"],
       navigateFallback: "/index.html",
       globPatterns: ["**/*.{js,css,html,svg,png,jpg,jpeg,gif,webp,ico,woff2}"],
       runtimeCaching: [

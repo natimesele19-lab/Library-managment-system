@@ -41,21 +41,22 @@ enum ReservationStatus {
 }
 
 model User {
-  id           String        @id @default(cuid())
-  tenantId     String?       @default("default")
-  tenant       Tenant?       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  name         String
-  username     String?       @unique
-  email        String
-  passwordHash String
-  role         UserRole      @default(LIBRARIAN)
-  active       Boolean       @default(true)
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
-  auditLogs    AuditLog[]
-  finePayments FinePayment[] @relation("FineReceived")
-  patronId     String?       @unique
-  patron       Patron?       @relation(fields: [patronId], references: [id], onDelete: Cascade)
+  id                String             @id @default(cuid())
+  tenantId          String?            @default("default")
+  tenant            Tenant?            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  name              String
+  username          String?            @unique
+  email             String
+  passwordHash      String
+  role              UserRole           @default(LIBRARIAN)
+  active            Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  auditLogs         AuditLog[]
+  pushSubscriptions PushSubscription[]
+  finePayments      FinePayment[]      @relation("FineReceived")
+  patronId          String?            @unique
+  patron            Patron?            @relation(fields: [patronId], references: [id], onDelete: Cascade)
 
   @@unique([tenantId, email])
   @@index([role, active])
@@ -96,6 +97,7 @@ model ExamSheet {
   tenant          Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   title           String
   subject         String?
+  category        String?
   grade           String?
   examYear        Int?
   copies          Int               @default(1)
@@ -336,28 +338,46 @@ model AuditLog {
 }
 
 model Tenant {
-  id           String            @id @default(cuid())
-  slug         String            @unique
-  name         String
-  city         String            @default("")
-  region       String            @default("")
-  contactEmail String            @default("")
-  contactPhone String            @default("")
-  active       Boolean           @default(true)
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
-  users        User[]
-  books        Book[]
-  examSheets   ExamSheet[]
-  patrons      Patron[]
-  loans        Loan[]
-  loanItems    LoanItem[]
-  reservations BookReservation[]
-  inventory    InventoryAsset[]
-  media        MediaAsset[]
-  finePayments FinePayment[]
-  reminders    OverdueReminder[]
-  settings     LibrarySetting?
-  customFields CustomField[]
-  auditLogs    AuditLog[]
+  id                String             @id @default(cuid())
+  slug              String             @unique
+  name              String
+  city              String             @default("")
+  region            String             @default("")
+  contactEmail      String             @default("")
+  contactPhone      String             @default("")
+  active            Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  users             User[]
+  books             Book[]
+  examSheets        ExamSheet[]
+  patrons           Patron[]
+  loans             Loan[]
+  loanItems         LoanItem[]
+  reservations      BookReservation[]
+  inventory         InventoryAsset[]
+  media             MediaAsset[]
+  finePayments      FinePayment[]
+  reminders         OverdueReminder[]
+  settings          LibrarySetting?
+  customFields      CustomField[]
+  auditLogs         AuditLog[]
+  pushSubscriptions PushSubscription[]
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  schoolId  String
+  school    Tenant   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([schoolId, role])
+  @@index([schoolId, userId])
 }

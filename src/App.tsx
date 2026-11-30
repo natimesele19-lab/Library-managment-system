@@ -18,6 +18,7 @@ import { CameraScanner } from "./CameraScanner";
 import { BorrowerLookup } from "./BorrowerLookup";
 import { IDCard, type IDCardPatron } from "./IDCard";
 import { ExamSheetsPage } from "./ExamSheetsPage";
+import { PushNotificationControl } from "./PushNotificationControl";
 import { PaginationControls } from "./PaginationControls";
 import { LandingPage } from "./LandingPage";
 import { ResourceCover } from "./ResourceCover";
@@ -179,6 +180,7 @@ const pageConfig: Record<CrudPage, {
     fields: [
       { key: "title", label: "title", type: "text", required: true },
       { key: "subject", label: "subject", type: "text" },
+      { key: "category", label: "category", type: "text" },
       { key: "grade", label: "grade", type: "text" },
       { key: "examYear", label: "examYear", type: "number" },
       { key: "copies", label: "quantity", type: "number", required: true },
@@ -425,6 +427,7 @@ function NotificationsPage({ records, stats, loading, online, clearedIds, onClea
 
   return <section className="notifications-page">
     <div className="page-heading"><div><div className="eyebrow">{t("overview")} · {t("notifications")}</div><h1 className="page-title">{t("notifications")}</h1><p className="page-description">{t("notificationsDescription")}</p></div></div>
+    <PushNotificationControl t={t} />
     <div className="notification-tools">
       <div className="notification-filters" role="group" aria-label={t("filterNotifications")}>
         {filters.map(([value, label]) => <button key={value} type="button" className={`button ${filter === value ? "active" : ""}`}
@@ -2779,6 +2782,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         </>}
         {tab === "notifications" && <section className="portal-notifications" aria-label={t("notifications")}>
           <div className="page-heading"><div><div className="eyebrow">{t(user.patronType === "TEACHER" ? "teacherPortal" : "studentPortal")}</div><h2 className="page-title">{t("notifications")}</h2><p className="page-description">{t("portalNotificationsDescription")}</p></div></div>
+          <PushNotificationControl t={t} />
           <div className="page-heading portal-notification-actions"><span>{visiblePortalNotifications.length} {t("notifications").toLowerCase()}</span>
             <button type="button" className="button button-danger" disabled={!visiblePortalNotifications.length} onClick={clearPortalNotifications}><Trash2 size={13} />{t("clearNotifications")}</button>
           </div>

@@ -33,7 +33,7 @@ const isCrudPage = (page: Page): page is CrudPage =>
 type Row = ApiRecord & { [key: string]: unknown };
 type ViewMode = "grid" | "list";
 type PortalMediaType = "PDF" | "AUDIO" | "VIDEO";
-type MediaPreviewInfo = { title: string; type: string; url: string; videoId?: string };
+type MediaPreviewInfo = { title: string; type: string; url: string; youtubeUrl?: string };
 type BorrowerRow = Row & { name: string; memberCode: string; type: "STUDENT" | "TEACHER"; gender?: string; active?: boolean };
 type ActivityAudit = {
   id: string; action: string; entity: string; entityId?: string | null; details?: string | null;
@@ -47,26 +47,33 @@ type Stats = {
   bookCategories: { name: string; count: number }[];
   recentLoans: Row[];
 };
-const youtubeVideoId = (value: unknown) => {
-  if (typeof value !== "string") return "";
+function youtubeMediaLink(value: unknown): { videoId?: string; playlistId?: string } | null {
+  if (typeof value !== "string") return null;
   try {
     const url = new URL(value);
     const host = url.hostname.toLowerCase().replace(/^www\./, "");
-    let id = "";
-    if (host === "youtu.be") id = url.pathname.split("/").filter(Boolean)[0] || "";
-    else if (host === "youtube.com" || host === "m.youtube.com" || host === "youtube-nocookie.com") {
-      id = url.searchParams.get("v") || url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/?]+)/)?.[1] || "";
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return null;
+    if (host !== "youtu.be" && !["youtube.com", "m.youtube.com", "youtube-nocookie.com"].includes(host)) return null;
+    const playlistPath = url.pathname.match(/^\/playlist(?:\/([^/?]+))?\/?$/);
+    const playlistPathId = playlistPath?.[1] || "";
+    if (url.searchParams.has("list") || playlistPath) {
+      const playlistId = url.searchParams.get("list") || playlistPathId;
+      return /^[A-Za-z0-9_-]+$/.test(playlistId) ? { playlistId } : null;
     }
-    return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : "";
+    const videoId = host === "youtu.be"
+      ? url.pathname.split("/").filter(Boolean)[0] || ""
+      : url.searchParams.get("v") || url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/?]+)/)?.[1] || "";
+    return /^[A-Za-z0-9_-]{11}$/.test(videoId) ? { videoId } : null;
   } catch {
-    return "";
+    return null;
   }
-};
+}
+const youtubeVideoId = (value: unknown) => youtubeMediaLink(value)?.videoId || "";
 function portalMediaType(item: Row): PortalMediaType | null {
   const filePath = toText(item.filePath || item.url);
   const mediaType = toText(item.mediaType).toUpperCase();
   const mimeType = toText(item.mimeType).toLowerCase();
-  if (mediaType === "VIDEO" || youtubeVideoId(filePath)) return "VIDEO";
+  if (mediaType === "VIDEO" || youtubeMediaLink(filePath)) return "VIDEO";
   if (mediaType === "PDF" || mimeType === "application/pdf" || /\.pdf(?:$|[?#])/i.test(filePath)) return "PDF";
   if (mediaType === "AUDIO" || mimeType.startsWith("audio/")) return "AUDIO";
   return null;
@@ -338,7 +345,10 @@ function MediaPreviewDialog({ preview, onClose, t }: {
         </div>
       </div>
       {fullscreenError && <div className="notice" role="alert">{fullscreenError}</div>}
-      {preview.type === "VIDEO" && preview.videoId ? <iframe title={preview.title} src={preview.url} className="media-video-player" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" />
+      {preview.type === "VIDEO" && preview.youtubeUrl ? <div className="media-video-preview">
+        <iframe title={preview.title} src={preview.url} className="media-video-player" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" />
+        <a className="button media-video-open-youtube" href={preview.youtubeUrl} target="_blank" rel="noopener noreferrer">{t("openOnYoutube")} <ExternalLink size={13} /></a>
+      </div>
         : preview.type === "PDF" ? <Suspense fallback={<div className="pdf-viewer-status" role="status">{t("loading")}</div>}><PdfCanvasViewer url={preview.url} t={t} /></Suspense>
           : preview.type === "IMAGE" ? <img alt={preview.title} src={preview.url} style={{ display: "block", maxWidth: "100%", maxHeight: "70vh", margin: "0 auto" }} />
             : preview.type === "AUDIO" ? <audio controls src={preview.url} style={{ width: "100%", margin: "34px 0" }}>{t("audioPlaybackNotSupported")}</audio>
@@ -1006,7 +1016,7 @@ function App() {
   const [clearedNotificationIds, setClearedNotificationIds] = useState<string[]>([]);
   const [online, setOnline] = useState(navigator.onLine);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [mediaPreview, setMediaPreview] = useState<{ title: string; type: string; url: string; videoId?: string } | null>(null);
+  const [mediaPreview, setMediaPreview] = useState<MediaPreviewInfo | null>(null);
   const [borrowers, setBorrowers] = useState<Row[]>([]);
   const [availableBooks, setAvailableBooks] = useState<Row[]>([]);
   const [availableExamSheets, setAvailableExamSheets] = useState<Row[]>([]);
@@ -1722,9 +1732,12 @@ function App() {
     try {
       const storedUrl = secureFileUrl(record.filePath) || secureFileUrl(record.url);
       const filePath = toText(record.filePath || record.url);
-      const videoId = youtubeVideoId(filePath);
-      if (videoId) {
-        setMediaPreview({ title: toText(record.title), type: "VIDEO", url: `https://www.youtube-nocookie.com/embed/${videoId}`, videoId });
+      const youtubeLink = youtubeMediaLink(filePath);
+      if (youtubeLink) {
+        const url = youtubeLink.playlistId
+          ? `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(youtubeLink.playlistId)}`
+          : `https://www.youtube-nocookie.com/embed/${youtubeLink.videoId}`;
+        setMediaPreview({ title: toText(record.title), type: "VIDEO", url, youtubeUrl: filePath });
         return;
       }
       const mimeType = toText(record.mimeType).toLowerCase();
@@ -2436,11 +2449,22 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     if (type === "VIDEO" && mediaTypeFilter === "VIDEO") return videoGradeFilter === "ALL" || toText(item.category) === videoGradeFilter;
     return true;
   });
+  const overdueLoans = new Map<string, Row[]>();
+  for (const loan of activeLoans.filter((item) => item.status === "OVERDUE")) {
+    const loanId = toText(loan.loanId) || loan.id;
+    overdueLoans.set(loanId, [...(overdueLoans.get(loanId) || []), loan]);
+  }
+  const overdueNotifications = [...overdueLoans.entries()].map(([loanId, items]) => ({
+    id: `overdue-${loanId}`,
+    title: t("overdue"),
+    description: `${items.map((item) => toText(item.title)).join(", ")} · ${t("dueDate")}: ${toText(items[0].dueDate).slice(0, 10)}`,
+    kind: "alert",
+  }));
   const portalNotifications = [
-    ...activeLoans.flatMap((loan) => {
+    ...overdueNotifications,
+    ...activeLoans.filter((loan) => loan.status !== "OVERDUE").flatMap((loan) => {
       const dueDate = new Date(toText(loan.dueDate));
       const daysUntilDue = Math.ceil((dueDate.getTime() - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
-      if (loan.status === "OVERDUE") return [{ id: `overdue-${loan.id}`, title: t("overdue"), description: `${toText(loan.title)} · ${t("dueDate")}: ${toText(loan.dueDate).slice(0, 10)}`, kind: "alert" }];
       if (Number.isFinite(daysUntilDue) && daysUntilDue >= 0 && daysUntilDue <= 7) return [{ id: `due-${loan.id}`, title: t("dueSoon"), description: `${toText(loan.title)} · ${t("dueDate")}: ${toText(loan.dueDate).slice(0, 10)}`, kind: "loan" }];
       return [];
     }),
@@ -2585,9 +2609,12 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     try {
       const storedUrl = secureFileUrl(item.filePath) || secureFileUrl(item.url);
       const filePath = toText(item.filePath || item.url);
-      const videoId = youtubeVideoId(filePath);
-      if (videoId) {
-        setPreview({ title: toText(item.title), type: "VIDEO", url: `https://www.youtube-nocookie.com/embed/${videoId}`, videoId });
+      const youtubeLink = youtubeMediaLink(filePath);
+      if (youtubeLink) {
+        const url = youtubeLink.playlistId
+          ? `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(youtubeLink.playlistId)}`
+          : `https://www.youtube-nocookie.com/embed/${youtubeLink.videoId}`;
+        setPreview({ title: toText(item.title), type: "VIDEO", url, youtubeUrl: filePath });
         return;
       }
       const mimeType = toText(item.mimeType).toLowerCase();
@@ -2932,7 +2959,7 @@ function PortalMediaSection({ media, loading, onOpen, t, viewMode = "list" }: {
         {!videoId && (itemType === "PDF" ? <ResourceCover
           variant={toText(item.key).startsWith("book:") ? "book" : toText(item.key).startsWith("exam-sheet:") ? "exam" : "document"}
           title={toText(item.title)} imageUrl={resourceCoverImage(item)} className="portal-media-cover" />
-          : <div className="portal-media-icon"><FileAudio size={17} /></div>)}
+          : <div className="portal-media-icon">{itemType === "VIDEO" ? <Play size={17} /> : <FileAudio size={17} />}</div>)}
         <div className="portal-media-info"><small>{t("id")}: {toText(item.id)}</small><strong>{toText(item.title)}</strong><small>{toText(item.author) || toText(item.mediaType)}</small><span className="media-category-badge">{toText(item.category) || "Other"}</span></div>
         {videoId ? <span className="button">{t("previewMedia")}</span> : <button className="button" onClick={() => void onOpen(item)}>{itemType === "PDF" ? t("openFile") : t("previewMedia")}</button>}
       </article>;
@@ -3418,7 +3445,7 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
         {loading ? <tr><td colSpan={headers.length + 1 + (isPeople || isReturnPage ? 1 : 0)}><div className="loading-state">{t("loading")}</div></td></tr> : records.length ? pageRecords.map((record) => <tr key={record.id}>
           {isPeople && <td><input type="checkbox" aria-label={`Select ${toText(record.name)}`} checked={selectedIds.includes(record.id)} onChange={() => onToggleSelected(record.id)} /></td>}
           {isReturnPage && <td><input type="checkbox" aria-label={`${t("selectBorrowedBooks")}: ${toText(record.title)} · ${toText(record.borrowerName)}`} checked={selectedIds.includes(toText(record.loanItemId || record.id))} onChange={() => onToggleSelected(toText(record.loanItemId || record.id))} /></td>}
-          {headers.map(([key]) => <td key={key}>{key === "id" ? toText(isPeople ? record.memberCode || record.id : record.loanItemId || record.id) : key === "status" || key === "condition" || key === "mediaType" ? <Status value={toText(record[key])} t={t} /> : key === "itemType" ? t(record.itemType === "BOOK" ? "book" : "examSheet") : isMedia && key === "category" ? <span className="media-category-badge">{toText(record.category) || "Other"}</span> : key === "title" && isMedia && youtubeVideoId(record.filePath || record.url) ? <button type="button" className="media-table-preview" title={t("playVideo")} onClick={() => onPreview(record)}><img src={`https://img.youtube.com/vi/${youtubeVideoId(record.filePath || record.url)}/hqdefault.jpg`} alt="" loading="lazy" /><span>{toText(record.title)}</span><Play size={14} /></button> : key === "title" && page === "books" ? <div className="book-info"><ResourceCover variant="book" title={toText(record.title)} imageUrl={resourceCoverImage(record)} className="book-cover-resource" /><div><div className="book-title">{toText(record.title)}</div><div className="book-meta">{toText(record.author)}</div>{secureFileUrl(record.filePath) && <button className="book-file-link" onClick={() => onPreview({ ...record, mediaType: "PDF" })}>{t("openFile")}</button>}</div></div> : key === "fineRemaining" ? formatMoney(record.fineRemaining, t("ethiopianBirr")) : key === "borrowDate" ? formatEthiopianDate(toText(record.borrowDate) || "2026-09-15", i18n.language) : key === "dueDate" || key === "createdAt" ? formatEthiopianDate(toText(record[key]), i18n.language) : toText(record[key]) || "—"}</td>)}
+          {headers.map(([key]) => <td key={key}>{key === "id" ? toText(isPeople ? record.memberCode || record.id : record.loanItemId || record.id) : key === "status" || key === "condition" || key === "mediaType" ? <Status value={toText(record[key])} t={t} /> : key === "itemType" ? t(record.itemType === "BOOK" ? "book" : "examSheet") : isMedia && key === "category" ? <span className="media-category-badge">{toText(record.category) || "Other"}</span> : key === "title" && isMedia && youtubeMediaLink(record.filePath || record.url) ? <button type="button" className="media-table-preview" title={t("playVideo")} onClick={() => onPreview(record)}>{youtubeVideoId(record.filePath || record.url) ? <img src={`https://img.youtube.com/vi/${youtubeVideoId(record.filePath || record.url)}/hqdefault.jpg`} alt="" loading="lazy" /> : <Play size={17} />}<span>{toText(record.title)}</span><Play size={14} /></button> : key === "title" && page === "books" ? <div className="book-info"><ResourceCover variant="book" title={toText(record.title)} imageUrl={resourceCoverImage(record)} className="book-cover-resource" /><div><div className="book-title">{toText(record.title)}</div><div className="book-meta">{toText(record.author)}</div>{secureFileUrl(record.filePath) && <button className="book-file-link" onClick={() => onPreview({ ...record, mediaType: "PDF" })}>{t("openFile")}</button>}</div></div> : key === "fineRemaining" ? formatMoney(record.fineRemaining, t("ethiopianBirr")) : key === "borrowDate" ? formatEthiopianDate(toText(record.borrowDate) || "2026-09-15", i18n.language) : key === "dueDate" || key === "createdAt" ? formatEthiopianDate(toText(record[key]), i18n.language) : toText(record[key]) || "—"}</td>)}
           <td><div style={{ display: "flex", alignItems: "center", gap: 5 }}>{(isCirculation || isReturnPage) && toText(record.status) !== "RETURNED" && <button className="row-action" title={t("returnBook")} aria-label={t("returnBook")} onClick={() => void onReturn(record)}><Check size={14} /></button>}{isCirculation && <><button className="row-action" title={t("edit")} aria-label={t("edit")} disabled={busy} onClick={() => onEditBorrowing(record)}><Pencil size={14} /></button><button className="row-action media-delete-action" title={t("delete")} aria-label={t("delete")} disabled={busy} onClick={() => onDeleteBorrowing(record)}><Trash2 size={14} /></button></>}{isCirculation && toFiniteNumber(record.fineRemaining) > 0 && <button className="row-action" title={t("collectFine")} onClick={() => onCollectFine(record)}><CircleDollarSign size={14} /></button>}{isMedia && <><button className="row-action" title={t("openMedia")} aria-label={t("openMedia")} onClick={() => onPreview(record)}>{toText(record.mediaType) === "PDF" ? <FileText size={14} /> : <FileAudio size={14} />}</button><button className="row-action media-delete-action" title={t("delete")} aria-label={t("delete")} onClick={() => onDelete(record)}><Trash2 size={14} /></button></>}{!isCirculation && !isReturnPage && !isMedia && <>{secureFileUrl(record.filePath) && <button className="row-action" title={t("openFile")} aria-label={t("openFile")} onClick={() => onPreview({ ...record, mediaType: "PDF" })}><ExternalLink size={14} /></button>}{isPeople && <><button className="row-action" title={t("generateIdCard")} aria-label={t("generateIdCard")} onClick={() => showIdCard(record)}><QrCode size={14} /></button><button className="row-action" title={record.hasPortalAccount ? t("resetPortalPassword") : t("setPortalPassword")} aria-label={record.hasPortalAccount ? t("resetPortalPassword") : t("setPortalPassword")} onClick={() => onPortalAccount(record)}><KeyRound size={14} /></button></>}{<button className="row-action" title={t("edit")} onClick={() => onEdit(record)}><Settings size={13} /></button>}{<button className="row-action" title={t("delete")} onClick={() => onDelete(record)}><Trash2 size={13} /></button>}</>}</div></td>
         </tr>) : <tr><td colSpan={headers.length + 1 + (isPeople || isReturnPage ? 1 : 0)}><div className="empty-state">{t(isReturnPage ? "noActiveReturns" : "noRecords")}</div></td></tr>}
       </tbody></table></div>
@@ -3438,10 +3465,10 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
         <div className="modal-head"><h2 className="modal-title" id="youtube-video-title">{t("addYoutubeVideo")}</h2><button type="button" className="row-action" aria-label={t("cancel")} onClick={() => setYoutubeVideoDialogOpen(false)}><X size={17} /></button></div>
         <div className="form-grid">
           <label className="field"><span>{t("title")}</span><input required maxLength={200} value={youtubeTitle} onChange={(event) => setYoutubeTitle(event.target.value)} /></label>
-          <label className="field"><span>{t("youtubeUrl")}</span><input required type="url" placeholder="https://youtu.be/..." value={youtubeUrl} onChange={(event) => setYoutubeUrl(event.target.value)} /><small className="form-help">{t("youtubeUrlHelp")}</small></label>
+          <label className="field"><span>{t("youtubeUrl")}</span><input required type="url" placeholder="https://youtube.com/playlist?list=..." value={youtubeUrl} onChange={(event) => setYoutubeUrl(event.target.value)} /><small className="form-help">{t("youtubeUrlHelp")}</small>{youtubeUrl && !youtubeMediaLink(youtubeUrl) && <small className="form-error" role="alert">{t("youtubeUrlInvalid")}</small>}</label>
           <label className="field"><span>{t("grade")}</span><select value={youtubeCategory} onChange={(event) => setYoutubeCategory(event.target.value)}>{videoGradeCategories.map((grade) => <option key={grade} value={grade}>{grade}</option>)}</select></label>
         </div>
-        <div className="modal-actions"><button type="button" className="button" onClick={() => setYoutubeVideoDialogOpen(false)}>{t("cancel")}</button><button type="submit" className="button button-primary" disabled={busy || !youtubeVideoId(youtubeUrl)}>{t("addYoutubeVideo")}</button></div>
+        <div className="modal-actions"><button type="button" className="button" onClick={() => setYoutubeVideoDialogOpen(false)}>{t("cancel")}</button><button type="submit" className="button button-primary" disabled={busy || !youtubeMediaLink(youtubeUrl)}>{t("addYoutubeVideo")}</button></div>
       </form>
     </div>}
     {idCardPatron && <div className="modal-backdrop id-card-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setIdCardPatron(null); }}>

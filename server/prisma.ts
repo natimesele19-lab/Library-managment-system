@@ -12,7 +12,7 @@ const basePrisma = new PrismaClient({ adapter });
 
 const tenantModels = new Set([
   "User", "Book", "ExamSheet", "Patron", "Loan", "LoanItem", "BookReservation",
-  "InventoryAsset", "MediaAsset", "FinePayment", "OverdueReminder", "LibrarySetting",
+  "InventoryAsset", "MediaAsset", "FinePayment", "OverdueReminder", "OverduePushNotification", "LibrarySetting",
   "CustomField", "AuditLog",
 ]);
 const readOperations = new Set([

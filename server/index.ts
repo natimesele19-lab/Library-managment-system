@@ -113,6 +113,95 @@ async function notifyReservationStatus(
     console.error("Unable to prepare reservation status push notification.", { schoolId, error });
   }
 }
+
+async function sendOverdueBookPushNotifications(schoolId: string): Promise<number> {
+  const vapid = vapidConfiguration();
+  if (!vapid.publicKey || !vapid.privateKey || !vapid.subject) return 0;
+
+  const subscriptions = await prisma.pushSubscription.findMany({
+    where: { schoolId, userId: { not: null } },
+    select: { userId: true },
+  });
+  const subscribedUserIds = new Set(subscriptions.flatMap(({ userId }) => userId ? [userId] : []));
+  if (!subscribedUserIds.size) return 0;
+
+  const now = new Date();
+  const reminderDay = now.toISOString().slice(0, 10);
+  const items = await prisma.loanItem.findMany({
+    where: {
+      tenantId: schoolId,
+      bookId: { not: null },
+      returnedAt: null,
+      loan: {
+        is: {
+          tenantId: schoolId,
+          status: "ACTIVE",
+          dueDate: { lt: now },
+          patron: {
+            is: {
+              tenantId: schoolId,
+              account: { is: { tenantId: schoolId, active: true } },
+            },
+          },
+        },
+      },
+    },
+    select: {
+      loanId: true,
+      book: { select: { title: true } },
+      loan: {
+        select: {
+          dueDate: true,
+          patron: { select: { account: { select: { id: true } } } },
+        },
+      },
+    },
+  });
+
+  const itemsByLoan = new Map<string, typeof items>();
+  for (const item of items) {
+    const userId = item.loan.patron.account?.id;
+    if (!userId || !subscribedUserIds.has(userId)) continue;
+    const loanItems = itemsByLoan.get(item.loanId) || [];
+    loanItems.push(item);
+    itemsByLoan.set(item.loanId, loanItems);
+  }
+
+  let sent = 0;
+  for (const [loanId, loanItems] of itemsByLoan) {
+    const dueDate = loanItems[0].loan.dueDate;
+    try {
+      await prisma.overduePushNotification.create({
+        data: { tenantId: schoolId, loanId, reminderDay, dueDate },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") continue;
+      throw error;
+    }
+
+    const userId = loanItems[0].loan.patron.account!.id;
+    const titles = loanItems.map(({ book }) => book?.title || "Untitled book");
+    const due = dueDate.toISOString().slice(0, 10);
+    const bookDescription = titles.length === 1
+      ? `"${titles[0]}" was due ${due} and is now overdue.`
+      : `${titles.length} books are overdue: ${titles.slice(0, 3).map((title) => `"${title}"`).join(", ")}${titles.length > 3 ? ` and ${titles.length - 3} more` : ""}. Due date: ${due}.`;
+    await sendSchoolPush(schoolId, { userId }, {
+      title: "Book return overdue",
+      body: bookDescription,
+      url: "/",
+    });
+    sent += 1;
+  }
+  return sent;
+}
+
+async function runDailyOverdueNotifications(schoolId: string) {
+  const [email, pushSent] = await Promise.all([
+    sendDailyOverdueReminders(),
+    sendOverdueBookPushNotifications(schoolId),
+  ]);
+  return { ...email, pushSent };
+}
 const settingsRoute = (handler: (req: AuthRequest, res: Response) => Promise<unknown>) =>
   (req: AuthRequest, res: Response, next: NextFunction) => {
     void handler(req, res).catch((error: unknown) => {
@@ -1767,8 +1856,9 @@ app.put("/api/reservations/:id", requireStaff, asyncRoute(async (req, res) => {
   res.json(reservation);
 }));
 
-app.post("/api/notifications/overdue/run", requireAdmin, asyncRoute(async (_req, res) => {
-  res.json(await sendDailyOverdueReminders());
+app.post("/api/notifications/overdue/run", requireAdmin, asyncRoute(async (req, res) => {
+  if (!req.tenantId) { res.status(400).json({ error: "A school context is required." }); return; }
+  res.json(await runDailyOverdueNotifications(req.tenantId));
 }));
 
 app.post("/api/loans", asyncRoute(async (req, res) => {
@@ -2077,13 +2167,21 @@ app.post("/api/media/youtube", requireStaff, asyncRoute(async (req, res) => {
   }
   const host = url.hostname.toLowerCase().replace(/^www\./, "");
   let videoId = "";
-  if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password && host === "youtu.be") {
-    videoId = url.pathname.split("/").filter(Boolean)[0] || "";
-  } else if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password && ["youtube.com", "m.youtube.com", "youtube-nocookie.com"].includes(host)) {
-    videoId = url.searchParams.get("v") || url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/?]+)/)?.[1] || "";
+  let playlistId = "";
+  const validYoutubeHost = host === "youtu.be" || ["youtube.com", "m.youtube.com", "youtube-nocookie.com"].includes(host);
+  if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password && validYoutubeHost) {
+    const playlistPath = url.pathname.match(/^\/playlist(?:\/([^/?]+))?\/?$/);
+    const playlistPathId = playlistPath?.[1] || "";
+    if (url.searchParams.has("list") || playlistPath) {
+      playlistId = url.searchParams.get("list") || playlistPathId;
+    } else if (host === "youtu.be") {
+      videoId = url.pathname.split("/").filter(Boolean)[0] || "";
+    } else {
+      videoId = url.searchParams.get("v") || url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/?]+)/)?.[1] || "";
+    }
   }
-  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
-    throw new ApiError(400, "Enter a valid YouTube video URL.");
+  if (playlistId ? !/^[A-Za-z0-9_-]+$/.test(playlistId) : !/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+    throw new ApiError(400, "Enter a valid YouTube video or playlist URL.");
   }
   url.protocol = "https:";
   const allowedCategories = ["Textbooks", "Course Materials", "Exam Sheets", "Fiction", "Others", "Reference", "Research Papers", "Course Material", "Other", ...Array.from({ length: 12 }, (_, index) => `Grade ${index + 1}`)];
@@ -2093,7 +2191,7 @@ app.post("/api/media/youtube", requireStaff, asyncRoute(async (req, res) => {
     title,
     mediaType: "VIDEO",
     category,
-    fileName: `YouTube-${videoId}`,
+    fileName: `YouTube-${playlistId ? `Playlist-${playlistId}` : videoId}`,
     mimeType: "video/youtube",
     filePath: url.href,
     fileSize: 0,
@@ -2459,7 +2557,7 @@ async function start() {
         const tenants = await prisma.tenant.findMany({ where: { active: true }, select: { id: true } });
         for (const tenant of tenants) {
           try {
-            await runWithTenant(tenant.id, () => sendDailyOverdueReminders());
+            await runWithTenant(tenant.id, () => runDailyOverdueNotifications(tenant.id));
           } catch (error) {
             console.error(`Overdue reminder job failed for school ${tenant.id}:`, error);
           }

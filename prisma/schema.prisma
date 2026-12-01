@@ -154,6 +154,7 @@ model Loan {
   status       LoanStatus @default(ACTIVE)
   createdAt    DateTime   @default(now())
   loanItems    LoanItem[]
+  pushNotices  OverduePushNotification[]
 
   @@index([patronId, status])
   @@index([borrowerType, status])
@@ -273,6 +274,20 @@ model OverdueReminder {
   @@index([tenantId, reminderDay])
 }
 
+model OverduePushNotification {
+  id          String   @id @default(cuid())
+  tenantId    String   @default("default")
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  loanId      String
+  loan        Loan     @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  reminderDay String
+  dueDate     DateTime
+  sentAt      DateTime @default(now())
+
+  @@unique([loanId, reminderDay, dueDate])
+  @@index([tenantId, reminderDay])
+}
+
 model LibrarySetting {
   id              String   @id @default(cuid())
   tenantId        String   @unique @default("default")
@@ -359,6 +374,7 @@ model Tenant {
   media             MediaAsset[]
   finePayments      FinePayment[]
   reminders         OverdueReminder[]
+  overduePushes     OverduePushNotification[]
   settings          LibrarySetting?
   customFields      CustomField[]
   auditLogs         AuditLog[]

@@ -2457,7 +2457,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   const overdueNotifications = [...overdueLoans.entries()].map(([loanId, items]) => ({
     id: `overdue-${loanId}`,
     title: t("overdue"),
-    description: `${items.map((item) => toText(item.title)).join(", ")} · ${t("dueDate")}: ${toText(items[0].dueDate).slice(0, 10)}`,
+    description: `${items.map((item) => toText(item.title)).join(", ")} · ${t("dueDate")}: ${formatEthiopianDate(toText(items[0].dueDate), i18n.language)}`,
     kind: "alert",
   }));
   const portalNotifications = [
@@ -2465,7 +2465,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     ...activeLoans.filter((loan) => loan.status !== "OVERDUE").flatMap((loan) => {
       const dueDate = new Date(toText(loan.dueDate));
       const daysUntilDue = Math.ceil((dueDate.getTime() - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
-      if (Number.isFinite(daysUntilDue) && daysUntilDue >= 0 && daysUntilDue <= 7) return [{ id: `due-${loan.id}`, title: t("dueSoon"), description: `${toText(loan.title)} · ${t("dueDate")}: ${toText(loan.dueDate).slice(0, 10)}`, kind: "loan" }];
+      if (Number.isFinite(daysUntilDue) && daysUntilDue >= 0 && daysUntilDue <= 7) return [{ id: `due-${loan.id}`, title: t("dueSoon"), description: `${toText(loan.title)} · ${t("dueDate")}: ${formatEthiopianDate(toText(loan.dueDate), i18n.language)}`, kind: "loan" }];
       return [];
     }),
     ...allDigitalMediaItems.filter((item) => {
@@ -2748,7 +2748,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
             <section className="panel portal-stat"><div className="stat-label">{t("fineBalance")}</div><strong>{loading.loans ? "…" : formatMoney(currentFine, t("ethiopianBirr"))}</strong></section>
             <section className="panel portal-stat"><div className="stat-label">{t("borrowingHistory")}</div><strong>{loading.loans ? "…" : loanHistory.length}</strong></section>
           </div>
-          <PortalLoanTable loans={activeLoans} loading={loading.loans} emptyLabel={t("noActiveLoans")} t={t} />
+          <PortalLoanTable loans={activeLoans} loading={loading.loans} emptyLabel={t("noActiveLoans")} t={t} language={i18n.language} />
           <PortalMediaSection media={media} loading={loading.media} onOpen={openMedia} t={t} />
         </>}
         {tab === "catalog" && <>
@@ -2843,15 +2843,15 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
             onPageChange={setNotificationPage} onPageSizeChange={(size) => { setNotificationPageSize(size); setNotificationPage(1); }} t={t} />
         </section>}
         {tab === "loans" && <div className="portal-loans-stack">
-          <PortalLoanTable loans={activeLoans} loading={loading.loans} emptyLabel={t("noActiveLoans")} t={t} />
-          <PortalLoanTable loans={loanHistory} loading={loading.loans} emptyLabel={t("noLoanHistory")} history t={t} />
+          <PortalLoanTable loans={activeLoans} loading={loading.loans} emptyLabel={t("noActiveLoans")} t={t} language={i18n.language} />
+          <PortalLoanTable loans={loanHistory} loading={loading.loans} emptyLabel={t("noLoanHistory")} history t={t} language={i18n.language} />
         </div>}
         {tab === "reservations" && <section className="panel">
           <div className="panel-head"><div><div className="panel-title">{t("myReservations")}</div><div className="panel-subtitle">{t("reservationHelp")}</div></div></div>
           {loading.reservations ? <div className="loading-state">{t("loading")}</div> : reservations.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>{t("id")}</th><th>{t("title")}</th><th>{t("author")}</th><th>{t("date")}</th><th>{t("status")}</th><th>{t("actions")}</th></tr></thead><tbody>
             {pageReservations.map((reservation) => {
               const item = reservation.book || reservation.examSheet;
-              return <tr key={reservation.id}><td>{reservation.id}</td><td>{toText(item?.title)}</td><td>{toText(reservation.book?.author || reservation.examSheet?.subject)}</td><td>{toText(reservation.requestedAt).slice(0, 10)}</td><td><Status value={reservation.status} t={t} /></td><td>{activeReservations.some((active) => active.id === reservation.id) && <button className="button" disabled={busyReservation === reservation.id} onClick={() => void cancelReservation(reservation.id)}>{t("cancelReservation")}</button>}</td></tr>;
+              return <tr key={reservation.id}><td>{reservation.id}</td><td>{toText(item?.title)}</td><td>{toText(reservation.book?.author || reservation.examSheet?.subject)}</td><td>{formatEthiopianDate(toText(reservation.requestedAt), i18n.language)}</td><td><Status value={reservation.status} t={t} /></td><td>{activeReservations.some((active) => active.id === reservation.id) && <button className="button" disabled={busyReservation === reservation.id} onClick={() => void cancelReservation(reservation.id)}>{t("cancelReservation")}</button>}</td></tr>;
             })}
           </tbody></table></div> : <div className="empty-state">{t("noReservations")}</div>}
           {!loading.reservations && <PaginationControls total={reservations.length} page={currentReservationPage} pageSize={reservationPageSize}
@@ -2900,8 +2900,8 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   </div>;
 }
 
-function PortalLoanTable({ loans, loading, emptyLabel, history = false, t }: {
-  loans: Row[]; loading: boolean; emptyLabel: string; history?: boolean; t: (key: string) => string;
+function PortalLoanTable({ loans, loading, emptyLabel, history = false, t, language }: {
+  loans: Row[]; loading: boolean; emptyLabel: string; history?: boolean; t: (key: string) => string; language: string;
 }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -2911,8 +2911,8 @@ function PortalLoanTable({ loans, loading, emptyLabel, history = false, t }: {
   useEffect(() => setPage(1), [loans.length]);
   return <section className="panel portal-loan-panel">
     <div className="panel-head"><div><div className="panel-title">{t(history ? "borrowingHistory" : "activeLoans")}</div><div className="panel-subtitle">{t(history ? "pastTransactions" : "myBorrowedBooks")}</div></div></div>
-    {loading ? <div className="loading-state">{t("loading")}</div> : loans.length ? <div className="table-wrap"><table className="data-table portal-loan-table"><thead><tr><th>{t("id")}</th><th>{t("title")}</th><th>{t("author")}</th><th>{t("issuedAt")}</th><th>{history ? t("returned") : t("dueDate")}</th><th>{t("status")}</th><th>{t("fineBalance")}</th></tr></thead><tbody>
-      {pageLoans.map((loan) => <tr key={loan.id}><td>{toText(loan.loanItemId || loan.id)}</td><td>{toText(loan.title)}</td><td>{toText(loan.author)}</td><td>{toText(loan.issuedAt).slice(0, 10)}</td><td>{toText(history ? loan.returnedAt : loan.dueDate).slice(0, 10)}</td><td><Status value={toText(loan.status)} t={t} /></td><td>{formatMoney(loan.fineRemaining, t("ethiopianBirr"))}</td></tr>)}
+    {loading ? <div className="loading-state">{t("loading")}</div> : loans.length ? <div className="table-wrap"><table className="data-table portal-loan-table"><thead><tr><th>{t("id")}</th><th>{t("title")}</th><th>{t("author")}</th><th>{t("issuedAt")}</th><th>{t("dueDate")}</th>{history && <th>{t("returned")}</th>}<th>{t("status")}</th><th>{t("fineBalance")}</th></tr></thead><tbody>
+      {pageLoans.map((loan) => <tr key={loan.id}><td>{toText(loan.loanItemId || loan.id)}</td><td>{toText(loan.title)}</td><td>{toText(loan.author)}</td><td>{formatEthiopianDate(toText(loan.borrowDate), language)}</td><td>{formatEthiopianDate(toText(loan.dueDate), language)}</td>{history && <td>{formatEthiopianDate(toText(loan.returnedAt), language)}</td>}<td><Status value={toText(loan.status)} t={t} /></td><td>{formatMoney(loan.fineRemaining, t("ethiopianBirr"))}</td></tr>)}
     </tbody></table></div> : <div className="empty-state">{emptyLabel}</div>}
     {!loading && <PaginationControls total={loans.length} page={currentPage} pageSize={pageSize}
       onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} t={t} />}

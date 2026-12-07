@@ -33,6 +33,7 @@ const isCrudPage = (page: Page): page is CrudPage =>
 type Row = ApiRecord & { [key: string]: unknown };
 type ViewMode = "grid" | "list";
 type PortalMediaType = "PDF" | "AUDIO" | "VIDEO";
+type PortalTab = "dashboard" | "catalog" | "digitalMedia" | "loans" | "reservations" | "notifications";
 type MediaPreviewInfo = { title: string; type: string; url: string; youtubeUrl?: string };
 type BorrowerRow = Row & { name: string; memberCode: string; type: "STUDENT" | "TEACHER"; gender?: string; active?: boolean };
 type ActivityAudit = {
@@ -41,6 +42,7 @@ type ActivityAudit = {
 };
 type Stats = {
   totalBooks: number; totalExamSheets: number; borrowedBooks: number; activeStudents: number; overdueBooks: number;
+  overdueStudentBooks: number; overdueTeacherBooks: number;
   borrowersThisMonth: number; finesCollected: number;
   borrowingTrends: { month: string; borrowed: number; returned: number }[];
   categories: { name: string; value: number }[];
@@ -84,6 +86,8 @@ const EMPTY_STATS: Stats = {
   borrowedBooks: 0,
   activeStudents: 0,
   overdueBooks: 0,
+  overdueStudentBooks: 0,
+  overdueTeacherBooks: 0,
   borrowersThisMonth: 0,
   finesCollected: 0,
   borrowingTrends: [],
@@ -406,14 +410,23 @@ function NotificationsPage({ records, stats, loading, online, clearedIds, onClea
     };
   });
   const systemEntries = [
-    ...(stats.overdueBooks > 0 ? [{
-      id: `system-overdue-${stats.overdueBooks}`,
-      category: "system",
-      title: t("overdue"),
-      description: t("overdueAlert").replace("{{count}}", String(stats.overdueBooks)),
+    ...(stats.overdueStudentBooks > 0 ? [{
+      id: `system-overdue-student-${stats.overdueStudentBooks}`,
+      category: "borrowing",
+      title: `${t("overdue")} · ${t("borrowBooks")}`,
+      description: t("overdueAlert").replace("{{count}}", String(stats.overdueStudentBooks)),
       icon: CircleAlert,
       target: "circulation" as Page,
-      searchText: `${t("overdue")} ${t("notifications")}`.toLowerCase(),
+      searchText: `${t("overdue")} ${t("borrowBooks")} ${t("notifications")}`.toLowerCase(),
+    }] : []),
+    ...(stats.overdueTeacherBooks > 0 ? [{
+      id: `system-overdue-teacher-${stats.overdueTeacherBooks}`,
+      category: "teacherBorrowing",
+      title: `${t("overdue")} · ${t("teacherBorrowing")}`,
+      description: t("overdueAlert").replace("{{count}}", String(stats.overdueTeacherBooks)),
+      icon: CircleAlert,
+      target: "teacherBorrowing" as Page,
+      searchText: `${t("overdue")} ${t("teacherBorrowing")} ${t("notifications")}`.toLowerCase(),
     }] : []),
     ...(!online ? [{
       id: "system-offline",
@@ -426,8 +439,10 @@ function NotificationsPage({ records, stats, loading, online, clearedIds, onClea
     }] : []),
   ];
   const allEntries = [...systemEntries, ...auditEntries];
+  const legacyOverdueId = `system-overdue-${stats.overdueBooks}`;
   const entries = allEntries
-    .filter((entry) => !clearedIds.includes(entry.id))
+    .filter((entry) => !clearedIds.includes(entry.id) &&
+      !(entry.id.startsWith("system-overdue-") && clearedIds.includes(legacyOverdueId)))
     .filter((entry) => filter === "ALL" || entry.category === filter)
     .filter((entry) => !normalizedSearch || `${entry.title} ${entry.description} ${entry.searchText}`.toLowerCase().includes(normalizedSearch));
   const pageCount = Math.max(1, Math.ceil(entries.length / pageSize));
@@ -1300,6 +1315,15 @@ function App() {
     setToken(null);
   };
 
+  function navigateFromNotification(target: Page) {
+    setPage(target);
+    setMenuOpen(false);
+    setQuery("");
+    setSelectedIds([]);
+    setStatusFilter(target === "circulation" || target === "teacherBorrowing" ? "OVERDUE" : "ALL");
+    setMediaCategoryFilter("ALL");
+  }
+
   async function enterTenant(tenantId: string) {
     setApiTenantId(tenantId);
     setActiveTenantId(tenantId);
@@ -2043,7 +2067,7 @@ function App() {
         </div>
         <div className="topbar-right">
           {page !== "notifications" && page !== "borrowerSummary" && <label className="search-top"><Search size={14} /><input aria-label={t("search")} placeholder={t("search")} value={query} onChange={(event) => setQuery(event.target.value)} /></label>}
-          <button className={`icon-button ${page === "notifications" ? "active" : ""}`} aria-label={t("notifications")} title={t("notifications")} onClick={() => { setPage("notifications"); setMenuOpen(false); setQuery(""); setStatusFilter("ALL"); setMediaCategoryFilter("ALL"); }}><Bell size={15} />{stats?.overdueBooks && !clearedNotificationIds.includes(`system-overdue-${stats.overdueBooks}`) ? <span className="notify-dot" /> : null}</button>
+          <button className={`icon-button ${page === "notifications" ? "active" : ""}`} aria-label={t("notifications")} title={t("notifications")} onClick={() => { setPage("notifications"); setMenuOpen(false); setQuery(""); setStatusFilter("ALL"); setMediaCategoryFilter("ALL"); }}><Bell size={15} />{!clearedNotificationIds.includes(`system-overdue-${stats?.overdueBooks ?? 0}`) && ((stats?.overdueStudentBooks && !clearedNotificationIds.includes(`system-overdue-student-${stats.overdueStudentBooks}`)) || (stats?.overdueTeacherBooks && !clearedNotificationIds.includes(`system-overdue-teacher-${stats.overdueTeacherBooks}`))) ? <span className="notify-dot" /> : null}</button>
           <InstallAppControl t={t} />
           <div className="portal-profile-menu admin-profile-menu" ref={profileMenuRef}>
             <button type="button" className="portal-profile-trigger" aria-haspopup="menu" aria-expanded={profileMenuOpen}
@@ -2085,7 +2109,7 @@ function App() {
         <div className="page-transition">
         {page === "dashboard" && <Dashboard stats={stats} loading={loading} libraryName={librarySettings.libraryName} t={t} onNavigate={setPage} />}
         {page === "notifications" && <NotificationsPage records={activityRecords} stats={stats} loading={loading} online={online}
-          clearedIds={clearedNotificationIds} onClear={clearNotifications} t={t} onNavigate={setPage} />}
+          clearedIds={clearedNotificationIds} onClear={clearNotifications} t={t} onNavigate={navigateFromNotification} />}
         {page === "reports" && <Reports stats={stats} loading={loading} libraryName={librarySettings.libraryName} month={reportMonth} onMonthChange={setReportMonth} t={t} />}
         {page === "borrowerSummary" && <BorrowingSummaryPage t={t} />}
         {page === "idCards" && <IDCardsPage records={records} loading={loading} query={query} setQuery={setQuery}
@@ -2226,11 +2250,17 @@ function SearchableLoanItemSelect({ books, examSheets, selected, onChange, t }: 
   </div>;
 }
 
+const portalTabs: PortalTab[] = ["dashboard", "catalog", "digitalMedia", "loans", "reservations", "notifications"];
+function portalTabFromLocation(): PortalTab {
+  const requestedTab = new URLSearchParams(window.location.search).get("tab");
+  return portalTabs.find((tab) => tab === requestedTab) || "dashboard";
+}
+
 function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme, onSignOut }: {
   user: Account; libraryName: string; logoUrl: string; darkMode: boolean; onToggleTheme: () => void; onSignOut: () => void;
 }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<"dashboard" | "catalog" | "digitalMedia" | "loans" | "reservations" | "notifications">("dashboard");
+  const [tab, setTab] = useState<PortalTab>(portalTabFromLocation);
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -2240,6 +2270,14 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   const [passwordVisibility, setPasswordVisibility] = useState({ current: false, next: false, confirm: false });
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("library-sidebar-collapsed") === "true");
+  function navigatePortalTab(nextTab: PortalTab) {
+    setTab(nextTab);
+    setMenuOpen(false);
+    const url = new URL(window.location.href);
+    if (nextTab === "dashboard") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", nextTab);
+    window.history.pushState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  }
   const notificationReadStorageKey = `library-portal-notifications-read:${user.tenantId || "default"}:${user.id}`;
   const notificationClearStorageKey = `library-portal-notifications-cleared:${user.tenantId || "default"}:${user.id}`;
   const [readNotificationIds, setReadNotificationIds] = useState<Set<string>>(() => {
@@ -2456,7 +2494,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   }
   const overdueNotifications = [...overdueLoans.entries()].map(([loanId, items]) => ({
     id: `overdue-${loanId}`,
-    title: t("overdue"),
+    title: `${t("overdue")} · ${t(user.patronType === "TEACHER" ? "teacherBorrowing" : "borrowBooks")}`,
     description: `${items.map((item) => toText(item.title)).join(", ")} · ${t("dueDate")}: ${formatEthiopianDate(toText(items[0].dueDate), i18n.language)}`,
     kind: "alert",
   }));
@@ -2521,9 +2559,14 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
 
   function openNotifications() {
     markPortalNotificationsRead();
-    setTab("notifications");
-    setMenuOpen(false);
+    navigatePortalTab("notifications");
   }
+
+  useEffect(() => {
+    const syncTab = () => setTab(portalTabFromLocation());
+    window.addEventListener("popstate", syncTab);
+    return () => window.removeEventListener("popstate", syncTab);
+  }, []);
 
   useEffect(() => {
     if (tab === "notifications") markPortalNotificationsRead();
@@ -2671,7 +2714,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         {portalNavigation.map(({ id, label, icon: Icon }) => <button key={id} type="button" className={`portal-nav-item ${tab === id ? "active" : ""}`}
           aria-current={tab === id ? "page" : undefined} aria-label={label} title={label} onClick={() => {
             if (id === "notifications") openNotifications();
-            else { setTab(id); setMenuOpen(false); }
+            else navigatePortalTab(id);
           }}>
           <Icon size={16} strokeWidth={1.8} /><span>{label}</span>
           {id === "reservations" && activeReservations.length > 0 && <span className="nav-count">{activeReservations.length}</span>}
@@ -2837,7 +2880,10 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
           {visiblePortalNotifications.length ? <div className="portal-notification-feed">{pagePortalNotifications.map((notification) => <article className={`portal-notification-card ${notification.kind}`} key={notification.id}>
             <span className="portal-notification-icon">{notification.kind === "alert" ? <CircleAlert size={17} /> : notification.kind === "loan" ? <Clock3 size={17} /> : <Activity size={17} />}</span>
             <div className="portal-notification-content"><h3>{notification.title}</h3><p>{notification.description}</p></div>
-            <button type="button" className="button button-danger portal-notification-delete" onClick={() => dismissPortalNotifications([notification.id])}><Trash2 size={13} />{t("delete")}</button>
+            <div className="portal-notification-card-actions">
+              {(notification.kind === "alert" || notification.kind === "loan") && <button type="button" className="button" onClick={() => navigatePortalTab("loans")}>{t("view")}</button>}
+              <button type="button" className="button button-danger portal-notification-delete" onClick={() => dismissPortalNotifications([notification.id])}><Trash2 size={13} />{t("delete")}</button>
+            </div>
           </article>)}</div> : <div className="panel empty-state">{t("noNotifications")}</div>}
           <PaginationControls total={visiblePortalNotifications.length} page={currentNotificationPage} pageSize={notificationPageSize}
             onPageChange={setNotificationPage} onPageSizeChange={(size) => { setNotificationPageSize(size); setNotificationPage(1); }} t={t} />

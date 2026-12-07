@@ -152,6 +152,7 @@ async function sendOverdueBookPushNotifications(schoolId: string): Promise<numbe
       loan: {
         select: {
           dueDate: true,
+          borrowerType: true,
           patron: { select: { account: { select: { id: true } } } },
         },
       },
@@ -186,9 +187,9 @@ async function sendOverdueBookPushNotifications(schoolId: string): Promise<numbe
       ? `"${titles[0]}" was due ${due} and is now overdue.`
       : `${titles.length} books are overdue: ${titles.slice(0, 3).map((title) => `"${title}"`).join(", ")}${titles.length > 3 ? ` and ${titles.length - 3} more` : ""}. Due date: ${due}.`;
     await sendSchoolPush(schoolId, { userId }, {
-      title: "Book return overdue",
+      title: `${loanItems[0].loan.borrowerType === "TEACHER" ? "Teacher borrowing" : "Student borrowing"} overdue`,
       body: bookDescription,
-      url: "/",
+      url: "/?tab=loans",
     });
     sent += 1;
   }
@@ -1004,7 +1005,7 @@ app.get("/api/dashboard", requireStaff, asyncRoute(async (req, res) => {
     : new Date(now.getFullYear(), now.getMonth(), 1);
   const reportEnd = new Date(reportStart.getFullYear(), reportStart.getMonth() + 1, 1);
   const trendStart = requestedMonth ? reportStart : startMonth;
-  const [totalBooks, totalExamSheets, available, activeStudents, borrowersThisMonth, activeItems, overdueItems, recent, popularItems, returnedRecent, paidFine, bookCategoryGroups] = await Promise.all([
+  const [totalBooks, totalExamSheets, available, activeStudents, borrowersThisMonth, activeItems, overdueItems, overdueStudentItems, overdueTeacherItems, recent, popularItems, returnedRecent, paidFine, bookCategoryGroups] = await Promise.all([
     prisma.book.aggregate({ _sum: { copies: true } }),
     prisma.examSheet.aggregate({ _sum: { copies: true } }),
     prisma.book.aggregate({ _sum: { availableCopies: true } }),
@@ -1012,6 +1013,8 @@ app.get("/api/dashboard", requireStaff, asyncRoute(async (req, res) => {
     prisma.loan.groupBy({ by: ["patronId"], where: { issuedAt: { gte: reportStart, lt: reportEnd } } }),
     prisma.loanItem.count({ where: { bookId: { not: null }, returnedAt: null } }),
     prisma.loanItem.count({ where: { bookId: { not: null }, returnedAt: null, loan: { dueDate: { lt: today } } } }),
+    prisma.loanItem.count({ where: { bookId: { not: null }, returnedAt: null, loan: { dueDate: { lt: today }, borrowerType: "STUDENT" } } }),
+    prisma.loanItem.count({ where: { bookId: { not: null }, returnedAt: null, loan: { dueDate: { lt: today }, borrowerType: "TEACHER" } } }),
     prisma.loanItem.findMany({
       take: 6, orderBy: { loan: { issuedAt: "desc" } },
       include: { book: { select: { title: true, author: true } }, examSheet: { select: { title: true, subject: true } }, loan: { include: { patron: { select: { name: true } } } } },
@@ -1062,6 +1065,8 @@ app.get("/api/dashboard", requireStaff, asyncRoute(async (req, res) => {
     activeStudents,
     borrowersThisMonth: borrowersThisMonth.length,
     overdueBooks: overdueItems,
+    overdueStudentBooks: overdueStudentItems,
+    overdueTeacherBooks: overdueTeacherItems,
     finesCollected: Number(paidFine._sum.amount || 0),
     borrowingTrends: months.map(({ month, borrowed, returned }) => ({ month, borrowed, returned })),
     categories,
@@ -1531,11 +1536,12 @@ app.put("/api/loans/items/:id", requireStaff, asyncRoute(async (req, res) => {
     return transaction.loan.update({
       where: { id: item.loanId },
       data: { borrowDate: parsedBorrowDate ?? LEGACY_BORROW_DATE, dueDate: parsedDueDate },
-      select: { id: true, borrowDate: true, dueDate: true },
+      select: { id: true, borrowDate: true, dueDate: true, borrowerType: true },
     });
   });
   await audit(req, "UPDATE", "LOAN_ITEM", req.params.id, {
     loanId: loan.id,
+    borrowerType: loan.borrowerType,
     borrowDate: (loan.borrowDate ?? LEGACY_BORROW_DATE).toISOString(),
     dueDate: loan.dueDate.toISOString(),
   });
@@ -1576,7 +1582,7 @@ const deleteResolvedBorrowing = asyncRoute(async (req, res) => {
         id: req.params.id,
         ...(typeFilter === "ALL" ? {} : { loan: { borrowerType: typeFilter } }),
       },
-      include: { payments: { select: { id: true } } },
+      include: { payments: { select: { id: true } }, loan: { select: { borrowerType: true } } },
     });
     if (!current) throw new ApiError(404, "Borrowing record not found.");
     if (Number(current.fine) > 0 || current.payments.length) {
@@ -1595,7 +1601,7 @@ const deleteResolvedBorrowing = asyncRoute(async (req, res) => {
     }
     return current;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  await audit(req, "DELETE", "LOAN_ITEM", item.id, { loanId: item.loanId });
+  await audit(req, "DELETE", "LOAN_ITEM", item.id, { loanId: item.loanId, borrowerType: item.loan.borrowerType });
   res.status(204).end();
 });
 
@@ -1814,7 +1820,9 @@ app.put("/api/reservations/:id", requireStaff, asyncRoute(async (req, res) => {
       return { reservation: existing, loan };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     await audit(req, "FULFILL_BOOK_RESERVATION", "BOOK_RESERVATION", result.reservation.id, { loanId: result.loan.id });
-    await audit(req, "CREATE", "LOAN", result.loan.id, { reservationId: result.reservation.id, bookCount: 1 });
+    await audit(req, "CREATE", "LOAN", result.loan.id, {
+      reservationId: result.reservation.id, bookCount: 1, borrowerType: result.loan.borrowerType,
+    });
     res.json({ id: result.reservation.id, status: "FULFILLED", loanId: result.loan.id });
     return;
   }
@@ -1919,7 +1927,8 @@ app.post("/api/loans", asyncRoute(async (req, res) => {
 
 app.post("/api/loans/items/:id/return", asyncRoute(async (req, res) => {
   const item = await returnLoanItem(req.params.id);
-  await audit(req, "RETURN", "LOAN_ITEM", item.id, { fine: Number(item.fine) });
+  const loan = await prisma.loan.findUnique({ where: { id: item.loanId }, select: { borrowerType: true } });
+  await audit(req, "RETURN", "LOAN_ITEM", item.id, { fine: Number(item.fine), borrowerType: loan?.borrowerType });
   res.json(item);
 }));
 
@@ -1932,7 +1941,14 @@ app.post("/api/loans/return", asyncRoute(async (req, res) => {
     return;
   }
   const returned = await returnLoanItems(itemIds);
-  await Promise.all(returned.map((item) => audit(req, "RETURN", "LOAN_ITEM", item.id, { fine: Number(item.fine) })));
+  const returnedItems = await prisma.loanItem.findMany({
+    where: { id: { in: returned.map((item) => item.id) } },
+    select: { id: true, loan: { select: { borrowerType: true } } },
+  });
+  const borrowerTypes = new Map(returnedItems.map((item) => [item.id, item.loan.borrowerType]));
+  await Promise.all(returned.map((item) => audit(req, "RETURN", "LOAN_ITEM", item.id, {
+    fine: Number(item.fine), borrowerType: borrowerTypes.get(item.id),
+  })));
   res.json(returned);
 }));
 
@@ -1951,7 +1967,9 @@ app.post("/api/loans/scan/return", asyncRoute(async (req, res) => {
   });
   if (!loanItem) { res.status(409).json({ error: "No active checkout was found for this book." }); return; }
   const returned = await returnLoanItem(loanItem.id);
-  await audit(req, "SCAN_RETURN", "LOAN_ITEM", returned.id, { bookId: book.id, borrowerId: loanItem.loan.patronId });
+  await audit(req, "SCAN_RETURN", "LOAN_ITEM", returned.id, {
+    bookId: book.id, borrowerId: loanItem.loan.patronId, borrowerType: loanItem.loan.borrowerType,
+  });
   res.json({ id: returned.id, title: book.title, borrowerName: loanItem.loan.patron.name, memberCode: loanItem.loan.patron.memberCode, fine: Number(returned.fine) });
 }));
 
@@ -1961,16 +1979,19 @@ app.post("/api/loans/items/:id/fines/pay", asyncRoute(async (req, res) => {
   const finePerDay = await getFinePerDay();
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
-  const payment = await prisma.$transaction(async (transaction) => {
+  const { payment, borrowerType } = await prisma.$transaction(async (transaction) => {
     const item = await transaction.loanItem.findUnique({ where: { id: req.params.id }, include: { payments: true, loan: true } });
     if (!item) throw new ApiError(404, "Loan item not found.");
     const fine = calculateCurrentFine(Number(item.fine), item.loan.dueDate, item.returnedAt, finePerDay, today);
     if (fine > Number(item.fine)) await transaction.loanItem.update({ where: { id: item.id }, data: { fine } });
     const balance = fine - item.payments.reduce((sum, entry) => sum + Number(entry.amount), 0);
     if (amount > balance) throw new ApiError(409, "Payment cannot exceed the outstanding fine.");
-    return transaction.finePayment.create({ data: { loanItemId: item.id, amount: roundMoney(amount), receivedById: req.user!.id } });
+    return {
+      payment: await transaction.finePayment.create({ data: { loanItemId: item.id, amount: roundMoney(amount), receivedById: req.user!.id } }),
+      borrowerType: item.loan.borrowerType,
+    };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  await audit(req, "FINE_PAYMENT", "LOAN_ITEM", req.params.id, { amount });
+  await audit(req, "FINE_PAYMENT", "LOAN_ITEM", req.params.id, { amount, borrowerType });
   res.status(201).json(payment);
 }));
 

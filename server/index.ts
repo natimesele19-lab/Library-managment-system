@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import bcrypt from "bcryptjs";
@@ -18,8 +18,8 @@ import { authenticate, requireAdmin, requirePlatformAdmin, requireStaff, type Au
 import { prisma } from "./prisma.js";
 import { sendDailyOverdueReminders } from "./reminders.js";
 import {
-  ethiopianPhoneLookupVariants, normalizeEthiopianPhone, passwordResetMessage, sendSms,
-  smsLanguage, temporaryPasswordMessage,
+  ethiopianPhoneLookupVariants, generateTemporaryPassword, normalizeEthiopianPhone, passwordResetMessage,
+  sendSms, smsLanguage, temporaryPasswordMessage,
 } from "./sms.js";
 import { currentTenantId, runWithTenant } from "./tenant-context.js";
 
@@ -1485,7 +1485,7 @@ app.post("/api/patrons", asyncRoute(async (req, res) => {
     res.status(400).json({ error: "Enter a valid Ethiopian mobile number." });
     return;
   }
-  const temporaryPassword = normalizedPhone ? randomBytes(9).toString("base64url").slice(0, 12) : undefined;
+  const temporaryPassword = normalizedPhone ? generateTemporaryPassword() : undefined;
   const password = temporaryPassword ? undefined : patronPortalPassword(body.password);
   const passwordHash = temporaryPassword
     ? await bcrypt.hash(temporaryPassword, 12)

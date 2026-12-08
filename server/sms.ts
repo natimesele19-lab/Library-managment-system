@@ -1,4 +1,25 @@
+import { randomInt } from "node:crypto";
+
 export type SmsLanguage = "en" | "am" | "om";
+
+const TEMPORARY_PASSWORD_GROUPS = [
+  "ABCDEFGHJKLMNPQRSTUVWXYZ",
+  "abcdefghjkmnpqrstuvwxyz",
+  "23456789",
+];
+
+export function generateTemporaryPassword(): string {
+  const characters = TEMPORARY_PASSWORD_GROUPS.join("");
+  const password = [
+    ...TEMPORARY_PASSWORD_GROUPS.map((group) => group[randomInt(group.length)]),
+    ...Array.from({ length: 5 }, () => characters[randomInt(characters.length)]),
+  ];
+  for (let index = password.length - 1; index > 0; index -= 1) {
+    const swapIndex = randomInt(index + 1);
+    [password[index], password[swapIndex]] = [password[swapIndex], password[index]];
+  }
+  return password.join("");
+}
 
 export function normalizeEthiopianPhone(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -19,6 +40,7 @@ export function smsLanguage(value: unknown): SmsLanguage {
 }
 
 function providerErrorMessage(result: unknown): string | undefined {
+  if (typeof result === "string" && result.trim()) return result.trim();
   if (!result || typeof result !== "object") return undefined;
   for (const key of ["message", "error", "detail", "description"]) {
     const value = (result as Record<string, unknown>)[key];
@@ -31,6 +53,16 @@ function providerErrorMessage(result: unknown): string | undefined {
   return undefined;
 }
 
+function isProviderSuccess(result: unknown): boolean {
+  const isAcceptedMessage = (value: unknown) =>
+    typeof value === "string" && ["accepted for delivery", "accepted", "sent", "success"]
+      .includes(value.trim().toLowerCase().replace(/[.!]+$/, ""));
+  if (typeof result === "string") return isAcceptedMessage(result);
+  if (!result || typeof result !== "object") return false;
+  const response = result as Record<string, unknown>;
+  return response.success === true || isAcceptedMessage(response.status) || isAcceptedMessage(response.message);
+}
+
 function safeProviderError(value: string, apiKey: string, message: string, phone: string): string {
   let safeMessage = value;
   const secrets = [
@@ -39,7 +71,10 @@ function safeProviderError(value: string, apiKey: string, message: string, phone
     phone,
     `+${phone}`,
     `0${phone.slice(3)}`,
-    ...message.split(/[^A-Za-z0-9_-]+/).filter((part) => part.length === 12 || /^\d{6}$/.test(part)),
+    ...message.split(/[^A-Za-z0-9_-]+/).filter((part) =>
+      part.length === 12 ||
+      /^\d{6}$/.test(part) ||
+      (part.length === 8 && /[A-Z]/.test(part) && /[a-z]/.test(part) && /\d/.test(part))),
   ].filter(Boolean);
   for (const secret of secrets) safeMessage = safeMessage.split(secret).join("[REDACTED]");
   safeMessage = safeMessage.replace(/\b(api[\s_-]*key|password|token|secret)\b(\s*[:=]\s*)[^\s,;]+/gi, "$1$2[REDACTED]");
@@ -77,7 +112,7 @@ export async function sendSms(phone: string, message: string): Promise<boolean> 
     try {
       result = JSON.parse(responseText);
     } catch {
-      result = null;
+      result = responseText.trim() || null;
     }
     const providerMessage = providerErrorMessage(result) || (!response.ok ? responseText.trim() : undefined);
     if (!response.ok) {
@@ -87,7 +122,7 @@ export async function sendSms(phone: string, message: string): Promise<boolean> 
       });
       return false;
     }
-    if (!result || typeof result !== "object" || !("status" in result) || result.status !== "success") {
+    if (!isProviderSuccess(result)) {
       console.error("SMS Ethiopia rejected the delivery request.", {
         statusCode: response.status,
         ...(providerMessage ? { providerError: safeProviderError(providerMessage, apiKey, message, normalizedPhone) } : {}),

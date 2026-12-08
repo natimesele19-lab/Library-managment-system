@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import bcrypt from "bcryptjs";
@@ -17,6 +17,10 @@ import { FormEntity, Prisma, type PatronType } from "@prisma/client";
 import { authenticate, requireAdmin, requirePlatformAdmin, requireStaff, type AuthRequest } from "./auth.js";
 import { prisma } from "./prisma.js";
 import { sendDailyOverdueReminders } from "./reminders.js";
+import {
+  ethiopianPhoneLookupVariants, normalizeEthiopianPhone, passwordResetMessage, sendSms,
+  smsLanguage, temporaryPasswordMessage,
+} from "./sms.js";
 import { currentTenantId, runWithTenant } from "./tenant-context.js";
 
 const app = express();
@@ -296,6 +300,10 @@ app.use(cors({
 }));
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
+app.use("/api/auth/password-reset/request", rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false }));
+app.use("/api/auth/password-reset/verify", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
+app.use("/api/auth/password-reset/complete", rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false }));
+app.use("/api/auth/first-login-change", rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false }));
 app.use("/api/admin/change-password", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
 app.use("/api/portal/change-password", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
 app.use("/api/platform/profile", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
@@ -349,6 +357,138 @@ app.get("/api/public/catalog", asyncRoute(async (_req, res) => {
   });
   res.json(books);
 }));
+const passwordResetRequestMessage = "If an active account is registered with that phone number, a verification code has been sent.";
+async function findMemberUsersForPhone(phone: string) {
+  const patrons = await prisma.patron.findMany({
+    where: { active: true, phone: { contains: phone.slice(-3) }, account: { isNot: null } },
+    include: { account: { include: { patron: { select: { id: true, name: true, type: true, active: true } } } } },
+  });
+  return [...new Map(patrons.flatMap(({ phone: storedPhone, account }) =>
+    account?.active && account.role === "MEMBER" && normalizeEthiopianPhone(storedPhone) === phone
+      ? [[account.id, account]]
+      : [],
+  )).values()];
+}
+
+app.post("/api/auth/password-reset/request", asyncRoute(async (req, res) => {
+  const phone = normalizeEthiopianPhone(req.body?.phone);
+  if (!phone) {
+    res.status(400).json({ error: "Enter a valid Ethiopian mobile number." });
+    return;
+  }
+  const users = await findMemberUsersForPhone(phone);
+  if (users.length === 1) {
+    const user = users[0];
+    const existing = await prisma.passwordResetChallenge.findUnique({ where: { userId: user.id } });
+    if (!existing || Date.now() - existing.createdAt.getTime() >= 60_000) {
+      const code = String(randomInt(100000, 1000000));
+      const now = new Date();
+      const challenge = await prisma.passwordResetChallenge.upsert({
+        where: { userId: user.id },
+        create: { userId: user.id, codeHash: await bcrypt.hash(code, 10), expiresAt: new Date(now.getTime() + 10 * 60_000) },
+        update: {
+          codeHash: await bcrypt.hash(code, 10),
+          expiresAt: new Date(now.getTime() + 10 * 60_000),
+          attempts: 0,
+          verifiedAt: null,
+          createdAt: now,
+        },
+      });
+      if (!(await sendSms(phone, passwordResetMessage(code, smsLanguage(req.body?.language))))) {
+        await prisma.passwordResetChallenge.deleteMany({ where: { id: challenge.id, userId: user.id } });
+      }
+    }
+  }
+  res.status(202).json({ message: passwordResetRequestMessage });
+}));
+
+app.post("/api/auth/password-reset/verify", asyncRoute(async (req, res) => {
+  const phone = normalizeEthiopianPhone(req.body?.phone);
+  const code = req.body?.code;
+  if (!phone || typeof code !== "string" || !/^\d{6}$/.test(code)) {
+    res.status(400).json({ error: "Enter a valid phone number and six-digit code." });
+    return;
+  }
+  const users = await findMemberUsersForPhone(phone);
+  const user = users.length === 1 ? users[0] : undefined;
+  const challenge = user
+    ? await prisma.passwordResetChallenge.findUnique({ where: { userId: user.id } })
+    : null;
+  if (!user || !challenge || challenge.expiresAt <= new Date() || challenge.attempts >= 5 ||
+      !(await bcrypt.compare(code, challenge.codeHash))) {
+    if (user && challenge && challenge.expiresAt > new Date() && challenge.attempts < 5) {
+      const attempts = challenge.attempts + 1;
+      if (attempts >= 5) {
+        await prisma.passwordResetChallenge.deleteMany({ where: { id: challenge.id, userId: user.id } });
+      } else {
+        await prisma.passwordResetChallenge.update({
+          where: { id: challenge.id },
+          data: { attempts },
+        });
+      }
+    }
+    res.status(400).json({ error: "The verification code is invalid or expired." });
+    return;
+  }
+  await prisma.passwordResetChallenge.update({
+    where: { id: challenge.id },
+    data: { verifiedAt: new Date() },
+  });
+  const secret = process.env.JWT_SECRET;
+  if (!secret || secret.length < 32) throw new Error("JWT_SECRET must contain at least 32 characters.");
+  const resetToken = jwt.sign(
+    { purpose: "password-reset", challengeId: challenge.id },
+    secret,
+    { subject: user.id, expiresIn: "10m", issuer: "library-management" },
+  );
+  res.json({ resetToken });
+}));
+
+app.post("/api/auth/password-reset/complete", asyncRoute(async (req, res) => {
+  const { resetToken, newPassword } = req.body as { resetToken?: unknown; newPassword?: unknown };
+  if (typeof resetToken !== "string" || typeof newPassword !== "string" ||
+      newPassword.length < 6 || Buffer.byteLength(newPassword, "utf8") > 72) {
+    res.status(400).json({ error: "Choose a password with at least 6 characters and no more than 72 UTF-8 bytes." });
+    return;
+  }
+  const secret = process.env.JWT_SECRET;
+  if (!secret || secret.length < 32) throw new Error("JWT_SECRET must contain at least 32 characters.");
+  let claims: { sub?: string; purpose?: string; challengeId?: string };
+  try {
+    claims = jwt.verify(resetToken, secret, { issuer: "library-management" }) as typeof claims;
+  } catch {
+    res.status(400).json({ error: "The password reset session is invalid or expired. Request a new code." });
+    return;
+  }
+  if (claims.purpose !== "password-reset" || !claims.sub || !claims.challengeId) {
+    res.status(400).json({ error: "The password reset session is invalid or expired. Request a new code." });
+    return;
+  }
+  const challenge = await prisma.passwordResetChallenge.findUnique({ where: { id: claims.challengeId } });
+  if (!challenge || challenge.userId !== claims.sub || !challenge.verifiedAt || challenge.expiresAt <= new Date()) {
+    res.status(400).json({ error: "The password reset session is invalid or expired. Request a new code." });
+    return;
+  }
+  const passwordHash = await bcrypt.hash(newPassword, 12);
+  await prisma.$transaction(async (transaction) => {
+    const consumed = await transaction.passwordResetChallenge.deleteMany({
+      where: {
+        id: challenge.id,
+        userId: claims.sub,
+        verifiedAt: { not: null },
+        expiresAt: { gt: new Date() },
+      },
+    });
+    if (consumed.count !== 1) throw new ApiError(400, "The password reset session is invalid or expired.");
+    const updated = await transaction.user.updateMany({
+      where: { id: claims.sub, role: "MEMBER", active: true, patron: { is: { active: true } } },
+      data: { passwordHash, mustChangePassword: false },
+    });
+    if (updated.count !== 1) throw new ApiError(400, "The password reset session is invalid or expired.");
+  });
+  res.json({ message: "Password reset successfully. You can now sign in." });
+}));
+
 app.post("/api/auth/login", asyncRoute(async (req, res) => {
   const { identifier, email, password, mode } = req.body as { identifier?: unknown; email?: unknown; password?: unknown; mode?: unknown };
   const loginIdentifier = typeof identifier === "string" ? identifier.trim() : typeof email === "string" ? email.trim() : "";
@@ -358,20 +498,27 @@ app.post("/api/auth/login", asyncRoute(async (req, res) => {
     return;
   }
   const normalizedEmail = loginIdentifier.toLowerCase();
+  const normalizedPhone = normalizeEthiopianPhone(loginIdentifier);
+  const phoneIdentifiers = normalizedPhone ? ethiopianPhoneLookupVariants(normalizedPhone) : [loginIdentifier];
+  const memberCandidates = mode === "member"
+    ? [
+      ...(await prisma.patron.findMany({
+        where: { active: true, account: { isNot: null }, OR: [
+          { memberCode: loginIdentifier },
+          { email: normalizedEmail },
+          { phone: { in: phoneIdentifiers } },
+        ] },
+        include: { account: { include: { patron: { select: { id: true, name: true, type: true, active: true } } } } },
+      })).flatMap((patron) => patron.account ? [patron.account] : []),
+      ...(normalizedPhone ? await findMemberUsersForPhone(normalizedPhone) : []),
+    ]
+    : [];
   const candidates = mode === "member"
-    ? (await prisma.patron.findMany({
-      where: { active: true, account: { isNot: null }, OR: [
-        { memberCode: loginIdentifier },
-        { email: normalizedEmail },
-        { phone: loginIdentifier },
-      ] },
-      include: { account: { include: { patron: { select: { id: true, name: true, type: true, active: true } } } } },
-    })).flatMap((patron) => patron.account ? [patron.account] : [])
+    ? [...new Map(memberCandidates.map((candidate) => [candidate.id, candidate])).values()]
     : await prisma.user.findMany({
       where: { OR: [
         { email: normalizedEmail },
         { username: normalizedEmail },
-        { patron: { is: { phone: loginIdentifier } } },
       ] },
       include: { patron: { select: { id: true, name: true, type: true, active: true } } },
     });
@@ -405,11 +552,63 @@ app.post("/api/auth/login", asyncRoute(async (req, res) => {
   }
   const secret = process.env.JWT_SECRET;
   if (!secret || secret.length < 32) throw new Error("JWT_SECRET must contain at least 32 characters.");
+  if (user.mustChangePassword) {
+    const setupToken = jwt.sign({ purpose: "first-login" }, secret, {
+      subject: user.id, expiresIn: "15m", issuer: "library-management",
+    });
+    res.json({ mustChangePassword: true, setupToken });
+    return;
+  }
   const token = jwt.sign({ role: user.role }, secret, { subject: user.id, expiresIn: "8h", issuer: "library-management" });
   res.json({ token, user: {
     id: user.id, name: user.patron?.name || user.name, username: user.username || undefined, email: user.email, role: user.role,
-    tenantId: user.tenantId, patronId: user.patronId || undefined, patronType: user.patron?.type,
+    tenantId: user.tenantId, patronId: user.patronId || undefined, patronType: user.patron?.type, mustChangePassword: false,
   } });
+}));
+
+app.post("/api/auth/first-login-change", asyncRoute(async (req, res) => {
+  const { setupToken, newPassword } = req.body as { setupToken?: unknown; newPassword?: unknown };
+  if (typeof setupToken !== "string" || typeof newPassword !== "string" ||
+      newPassword.length < 6 || Buffer.byteLength(newPassword, "utf8") > 72) {
+    res.status(400).json({ error: "Choose a password with at least 6 characters and no more than 72 UTF-8 bytes." });
+    return;
+  }
+  const secret = process.env.JWT_SECRET;
+  if (!secret || secret.length < 32) throw new Error("JWT_SECRET must contain at least 32 characters.");
+  let claims: { sub?: string; purpose?: string };
+  try {
+    claims = jwt.verify(setupToken, secret, { issuer: "library-management" }) as typeof claims;
+  } catch {
+    res.status(400).json({ error: "The first-login session is invalid or expired. Sign in again." });
+    return;
+  }
+  if (claims.purpose !== "first-login" || !claims.sub) {
+    res.status(400).json({ error: "The first-login session is invalid or expired. Sign in again." });
+    return;
+  }
+  const passwordHash = await bcrypt.hash(newPassword, 12);
+  const changed = await prisma.user.updateMany({
+    where: { id: claims.sub, mustChangePassword: true, active: true },
+    data: { passwordHash, mustChangePassword: false },
+  });
+  if (changed.count !== 1) {
+    res.status(400).json({ error: "The first-login session is invalid or expired. Sign in again." });
+    return;
+  }
+  const user = await prisma.user.findUnique({
+    where: { id: claims.sub },
+    include: { patron: { select: { name: true, type: true } } },
+  });
+  if (!user) { res.status(404).json({ error: "Account not found." }); return; }
+  const token = jwt.sign({ role: user.role }, secret, { subject: user.id, expiresIn: "8h", issuer: "library-management" });
+  res.json({
+    token,
+    user: {
+      id: user.id, name: user.patron?.name || user.name, username: user.username || undefined, email: user.email,
+      role: user.role, tenantId: user.tenantId, patronId: user.patronId || undefined,
+      patronType: user.patron?.type, mustChangePassword: false,
+    },
+  });
 }));
 
 app.use("/api", authenticate, (req: AuthRequest, res: Response, next: NextFunction) => {
@@ -490,7 +689,11 @@ app.get("/api/auth/me", asyncRoute(async (req, res) => {
     where: { id: req.user!.id }, include: { patron: { select: { name: true, type: true } } },
   });
   if (!user) { res.status(401).json({ error: "Account not found." }); return; }
-  res.json({ id: user.id, name: user.patron?.name || user.name, username: user.username || undefined, email: user.email, role: user.role, tenantId: user.tenantId, patronId: user.patronId || undefined, patronType: user.patron?.type });
+  res.json({
+    id: user.id, name: user.patron?.name || user.name, username: user.username || undefined, email: user.email,
+    role: user.role, tenantId: user.tenantId, patronId: user.patronId || undefined,
+    patronType: user.patron?.type, mustChangePassword: user.mustChangePassword,
+  });
 }));
 
 const changeAdminPassword = asyncRoute(async (req, res) => {
@@ -502,9 +705,9 @@ const changeAdminPassword = asyncRoute(async (req, res) => {
     }
     const { currentPassword, newPassword } = body as { currentPassword?: unknown; newPassword?: unknown };
     if (typeof currentPassword !== "string" || !currentPassword ||
-        typeof newPassword !== "string" || newPassword.length < 12 ||
+        typeof newPassword !== "string" || newPassword.length < 6 ||
         Buffer.byteLength(newPassword, "utf8") > 72) {
-      res.status(400).json({ error: "Enter your current password and a new password of at least 12 characters and no more than 72 UTF-8 bytes." });
+      res.status(400).json({ error: "Enter your current password and a new password of at least 6 characters and no more than 72 UTF-8 bytes." });
       return;
     }
     const user = await prisma.user.findUnique({
@@ -524,7 +727,7 @@ const changeAdminPassword = asyncRoute(async (req, res) => {
       return;
     }
     const passwordHash = await bcrypt.hash(newPassword, 12);
-    await prisma.user.update({ where: { id: user.id }, data: { passwordHash } });
+    await prisma.user.update({ where: { id: user.id }, data: { passwordHash, mustChangePassword: false } });
     await audit(req, "UPDATE", req.user?.role === "MEMBER" ? "MEMBER_PASSWORD" : "ADMIN_PASSWORD", user.id);
     res.json({ message: "Password updated successfully." });
   } catch (error) {
@@ -581,8 +784,8 @@ app.put("/api/platform/profile/password", requirePlatformAdmin, asyncRoute(async
   const body = req.body as { currentPassword?: unknown; newPassword?: unknown };
   if (!body || typeof body !== "object" || Array.isArray(body) ||
       typeof body.currentPassword !== "string" || !body.currentPassword ||
-      typeof body.newPassword !== "string" || body.newPassword.length < 12 || Buffer.byteLength(body.newPassword, "utf8") > 72) {
-    res.status(400).json({ error: "Enter your current password and a new password of at least 12 characters and no more than 72 UTF-8 bytes." });
+      typeof body.newPassword !== "string" || body.newPassword.length < 6 || Buffer.byteLength(body.newPassword, "utf8") > 72) {
+    res.status(400).json({ error: "Enter your current password and a new password of at least 6 characters and no more than 72 UTF-8 bytes." });
     return;
   }
   const user = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { id: true, passwordHash: true, role: true } });
@@ -596,7 +799,7 @@ app.put("/api/platform/profile/password", requirePlatformAdmin, asyncRoute(async
     return;
   }
   const passwordHash = await bcrypt.hash(body.newPassword, 12);
-  await prisma.user.update({ where: { id: user.id }, data: { passwordHash } });
+  await prisma.user.update({ where: { id: user.id }, data: { passwordHash, mustChangePassword: false } });
   await audit(req, "UPDATE", "PLATFORM_OWNER_PASSWORD", user.id);
   res.json({ message: "Password updated successfully." });
 }));
@@ -824,8 +1027,8 @@ app.post("/api/platform/tenants", requirePlatformAdmin, platformRoute(async (req
   const initialAdminPassword = typeof body.initialAdminPassword === "string" ? body.initialAdminPassword : "";
   if (!initialAdminName || initialAdminName.length > 120 ||
       initialAdminEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(initialAdminEmail) ||
-      initialAdminPassword.length < 12 || Buffer.byteLength(initialAdminPassword, "utf8") > 72) {
-    res.status(400).json({ error: "Provide an administrator name, valid email, and password between 12 and 72 UTF-8 bytes." });
+      initialAdminPassword.length < 6 || Buffer.byteLength(initialAdminPassword, "utf8") > 72) {
+    res.status(400).json({ error: "Provide an administrator name, valid email, and password between 6 and 72 UTF-8 bytes." });
     return;
   }
   const adminPasswordHash = await bcrypt.hash(initialAdminPassword, 12);
@@ -920,8 +1123,8 @@ app.put("/api/platform/tenants/:id", requirePlatformAdmin, platformRoute(async (
     return;
   }
   if (adminPassword === null || (adminPassword !== undefined &&
-      (adminPassword.length < 12 || Buffer.byteLength(adminPassword, "utf8") > 72))) {
-    res.status(400).json({ error: "A new administrator password must contain at least 12 characters and no more than 72 UTF-8 bytes." });
+      (adminPassword.length < 6 || Buffer.byteLength(adminPassword, "utf8") > 72))) {
+    res.status(400).json({ error: "A new administrator password must contain at least 6 characters and no more than 72 UTF-8 bytes." });
     return;
   }
   const logoUrl = body.logoUrl === undefined
@@ -958,7 +1161,10 @@ app.put("/api/platform/tenants/:id", requirePlatformAdmin, platformRoute(async (
         if (!administrator) throw new ApiError(404, "School administrator account not found.");
         const accountUpdate: Prisma.UserUpdateInput = {};
         if (adminEmail !== undefined) accountUpdate.email = adminEmail;
-        if (adminPassword !== undefined) accountUpdate.passwordHash = await bcrypt.hash(adminPassword, 12);
+        if (adminPassword !== undefined) {
+          accountUpdate.passwordHash = await bcrypt.hash(adminPassword, 12);
+          accountUpdate.mustChangePassword = false;
+        }
         await transaction.user.update({ where: { id: administrator.id }, data: accountUpdate });
       }
       return updatedTenant;
@@ -1273,25 +1479,40 @@ app.post("/api/patrons", asyncRoute(async (req, res) => {
   const type = body.type as "STUDENT" | "TEACHER";
   const gender = patronGender(body.gender);
   const memberCode = optionalText(body.memberCode) || generateMemberCode(type);
-  const password = patronPortalPassword(body.password);
-  const passwordHash = password ? await bcrypt.hash(password, 12) : undefined;
+  const suppliedPhone = optionalText(body.phone);
+  const normalizedPhone = suppliedPhone ? normalizeEthiopianPhone(suppliedPhone) : null;
+  if (suppliedPhone && !normalizedPhone) {
+    res.status(400).json({ error: "Enter a valid Ethiopian mobile number." });
+    return;
+  }
+  const temporaryPassword = normalizedPhone ? randomBytes(9).toString("base64url").slice(0, 12) : undefined;
+  const password = temporaryPassword ? undefined : patronPortalPassword(body.password);
+  const passwordHash = temporaryPassword
+    ? await bcrypt.hash(temporaryPassword, 12)
+    : password ? await bcrypt.hash(password, 12) : undefined;
   const customFields = await validateCustomFields(FormEntity.PATRON, body.customFields, true);
   try {
     const patron = await prisma.$transaction(async (transaction) => {
       const created = await transaction.patron.create({ data: {
         name: String(body.name).trim(), email: String(body.email).trim().toLowerCase(), memberCode,
-        type, gender, phone: optionalText(body.phone), grade: optionalText(body.grade),
+        type, gender, phone: normalizedPhone ? `+${normalizedPhone}` : undefined, grade: optionalText(body.grade),
         department: optionalText(body.department), customFields,
       } });
       if (passwordHash) {
         await transaction.user.create({
-          data: { name: created.name, email: created.email, passwordHash, role: "MEMBER", patronId: created.id },
+          data: {
+            name: created.name, email: created.email, passwordHash, role: "MEMBER", patronId: created.id,
+            mustChangePassword: Boolean(temporaryPassword),
+          },
         });
       }
       return created;
     });
+    const onboardingSmsSent = temporaryPassword && normalizedPhone
+      ? await sendSms(normalizedPhone, temporaryPasswordMessage(temporaryPassword, smsLanguage(body.language)))
+      : undefined;
     await audit(req, "CREATE", "PATRON", patron.id);
-    res.status(201).json(patron);
+    res.status(201).json({ ...patron, ...(temporaryPassword ? { onboardingSmsSent } : {}) });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       throw new ApiError(409, "The email address or member code is already in use.");
@@ -1311,8 +1532,6 @@ app.put("/api/patrons/:id", asyncRoute(async (req, res) => {
     return;
   }
   const gender = "gender" in body ? patronGender(body.gender) : undefined;
-  const password = patronPortalPassword(body.password);
-  const passwordHash = password ? await bcrypt.hash(password, 12) : undefined;
   const data: Prisma.PatronUpdateInput = {};
   for (const key of ["name", "email", "memberCode", "phone", "grade", "department"] as const) {
     if (key in body) Object.assign(data, { [key]: key === "email" || key === "memberCode" ? String(body[key]).trim() : optionalText(body[key]) });
@@ -1324,6 +1543,8 @@ app.put("/api/patrons/:id", asyncRoute(async (req, res) => {
     const patron = await prisma.$transaction(async (transaction) => {
       const current = await transaction.patron.findUnique({ where: { id: req.params.id }, include: { account: true } });
       if (!current) throw new ApiError(404, "Patron not found.");
+      const password = patronPortalPassword(body.password);
+      const passwordHash = password ? await bcrypt.hash(password, 12) : undefined;
       const updated = await transaction.patron.update({ where: { id: current.id }, data });
       if (current.account) {
         await transaction.user.update({
@@ -1331,14 +1552,17 @@ app.put("/api/patrons/:id", asyncRoute(async (req, res) => {
           data: {
             name: updated.name,
             email: updated.email,
-            ...(passwordHash ? { passwordHash, active: true, role: "MEMBER" as const } : {}),
+            ...(passwordHash ? { passwordHash, mustChangePassword: false, active: true, role: "MEMBER" as const } : {}),
           },
         });
       } else if (passwordHash) {
         const existing = await transaction.user.findFirst({ where: { email: updated.email } });
         if (existing) throw new ApiError(409, "This email address is already used by another account.");
         await transaction.user.create({
-          data: { name: updated.name, email: updated.email, passwordHash, role: "MEMBER", patronId: updated.id },
+          data: {
+            name: updated.name, email: updated.email, passwordHash, role: "MEMBER", patronId: updated.id,
+            mustChangePassword: false,
+          },
         });
       }
       return updated;
@@ -1356,8 +1580,8 @@ app.put("/api/patrons/:id", asyncRoute(async (req, res) => {
 
 app.post("/api/patrons/:id/account", asyncRoute(async (req, res) => {
   const password = req.body.password;
-  if (typeof password !== "string" || password.length < 12) {
-    res.status(400).json({ error: "Portal passwords must contain at least 12 characters." });
+  if (typeof password !== "string" || password.length < 6 || Buffer.byteLength(password, "utf8") > 72) {
+    res.status(400).json({ error: "Portal passwords must contain at least 6 characters and no more than 72 UTF-8 bytes." });
     return;
   }
   const patron = await prisma.patron.findUnique({ where: { id: req.params.id }, include: { account: true } });
@@ -1371,14 +1595,14 @@ app.post("/api/patrons/:id/account", asyncRoute(async (req, res) => {
     if (patron.account) {
       return transaction.user.update({
         where: { id: patron.account.id },
-        data: { passwordHash, active: true, role: "MEMBER" },
+        data: { passwordHash, mustChangePassword: false, active: true, role: "MEMBER" },
         select: { id: true, email: true },
       });
     }
     const existing = await transaction.user.findFirst({ where: { email: patron.email } });
     if (existing) throw new ApiError(409, "This email address is already used by a staff account.");
     return transaction.user.create({
-      data: { name: patron.name, email: patron.email, passwordHash, role: "MEMBER", patronId: patron.id },
+      data: { name: patron.name, email: patron.email, passwordHash, role: "MEMBER", patronId: patron.id, mustChangePassword: false },
       select: { id: true, email: true },
     });
   });
@@ -2406,8 +2630,8 @@ function patronGender(value: unknown): string | undefined {
 }
 function patronPortalPassword(value: unknown): string | undefined {
   if (value === undefined || value === "") return undefined;
-  if (typeof value !== "string" || value.length < 12) {
-    throw new ApiError(400, "Portal passwords must contain at least 12 characters.");
+  if (typeof value !== "string" || value.length < 6 || Buffer.byteLength(value, "utf8") > 72) {
+    throw new ApiError(400, "Portal passwords must contain at least 6 characters and no more than 72 UTF-8 bytes.");
   }
   return value;
 }

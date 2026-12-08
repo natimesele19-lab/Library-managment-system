@@ -96,7 +96,7 @@ const EMPTY_STATS: Stats = {
   recentLoans: [],
 };
 type FormField = { id?: string; key: string; label: string; labelAm?: string | null; type: string; required?: boolean; entity?: string; placeholder?: string };
-type Account = { id: string; name: string; username?: string; email: string; role: string; tenantId?: string | null; patronId?: string; patronType?: "STUDENT" | "TEACHER"; memberCode?: string };
+type Account = { id: string; name: string; username?: string; email: string; role: string; tenantId?: string | null; patronId?: string; patronType?: "STUDENT" | "TEACHER"; memberCode?: string; mustChangePassword?: boolean };
 type PlatformTenant = {
   id: string; slug: string; name: string; city: string; region: string; contactEmail: string; contactPhone: string;
   active: boolean; createdAt: string; adminEmail: string; logoUrl: string; _count?: { books: number; patrons: number; users: number };
@@ -552,10 +552,19 @@ function Login({ onLogin, logoUrl, colors }: {
   onLogin: (token: string, user: Account) => void; logoUrl: string; colors: BrandColors;
 }) {
   const { t } = useTranslation();
+  type LoginView = "login" | "firstChange" | "resetRequest" | "resetVerify" | "resetPassword";
   const [mode, setMode] = useState<"staff" | "member">("staff");
+  const [view, setView] = useState<LoginView>("login");
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
+  const [setupToken, setSetupToken] = useState("");
+  const [phone, setPhone] = useState("");
+  const [code, setCode] = useState("");
+  const [resetToken, setResetToken] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function submit(event: FormEvent) {
@@ -563,16 +572,77 @@ function Login({ onLogin, logoUrl, colors }: {
     setBusy(true);
     setError("");
     try {
-      const result = await api.post<{ token: string; user: Account }>("/auth/login", { identifier, password, mode });
-      localStorage.setItem("library-token", result.token);
-      localStorage.setItem("library-user", JSON.stringify(result.user));
-      onLogin(result.token, result.user);
+      if (view === "login") {
+        const result = await api.post<{ token?: string; user?: Account; mustChangePassword?: boolean; setupToken?: string }>("/auth/login", { identifier, password, mode });
+        if (result.mustChangePassword && result.setupToken) {
+          setSetupToken(result.setupToken);
+          setView("firstChange");
+          setPassword("");
+          setNotice("");
+          return;
+        }
+        if (!result.token || !result.user) throw new Error("Unable to sign in.");
+        localStorage.setItem("library-token", result.token);
+        localStorage.setItem("library-user", JSON.stringify(result.user));
+        onLogin(result.token, result.user);
+      } else if (view === "firstChange") {
+        if (newPassword !== confirmPassword) {
+          setError(t("passwordMismatch"));
+          return;
+        }
+        const result = await api.post<{ token: string; user: Account }>("/auth/first-login-change", { setupToken, newPassword });
+        localStorage.setItem("library-token", result.token);
+        localStorage.setItem("library-user", JSON.stringify(result.user));
+        onLogin(result.token, result.user);
+      } else if (view === "resetRequest") {
+        const languageCode = (i18n.resolvedLanguage || i18n.language).split("-")[0];
+        const language = languageCode === "am" || languageCode === "om" ? languageCode : "en";
+        await api.post("/auth/password-reset/request", { phone, language });
+        setView("resetVerify");
+        setNotice(t("otpSentNotice"));
+      } else if (view === "resetVerify") {
+        const result = await api.post<{ resetToken: string }>("/auth/password-reset/verify", { phone, code });
+        setResetToken(result.resetToken);
+        setView("resetPassword");
+        setNotice("");
+      } else {
+        if (newPassword !== confirmPassword) {
+          setError(t("passwordMismatch"));
+          return;
+        }
+        await api.post("/auth/password-reset/complete", { resetToken, newPassword });
+        setView("login");
+        setIdentifier(phone);
+        setPassword("");
+        setNewPassword("");
+        setConfirmPassword("");
+        setCode("");
+        setResetToken("");
+        setSetupToken("");
+        setNotice(t("passwordResetSuccess"));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in.");
     } finally {
       setBusy(false);
     }
   }
+
+  function openPasswordReset() {
+    setPhone(identifier);
+    setView("resetRequest");
+    setError("");
+    setNotice("");
+  }
+  function returnToLogin() {
+    setView("login");
+    setError("");
+    setNotice("");
+  }
+  const title = view === "login" ? t("signIn")
+    : view === "firstChange" ? t("setNewPassword")
+      : view === "resetRequest" ? t("forgotPassword")
+        : view === "resetVerify" ? t("verifyCode") : t("resetPassword");
 
   return <main className="login-wrap" style={{
     "--login-primary": colors.primary,
@@ -585,15 +655,34 @@ function Login({ onLogin, logoUrl, colors }: {
         <a className="login-back-link" href="/"><ArrowLeft size={14} />{t("backToLanding")}</a>
         <form className="login-card" onSubmit={submit}>
           <div className="login-form-mark"><span className="login-logo">{logoUrl ? <img src={secureFileUrl(logoUrl)} alt="" /> : <LibraryBig size={19} />}</span><span><strong>{PLATFORM_NAME}</strong><small>{t("signInAs")}</small></span></div>
-          <h2 id="login-form-title" className="page-title">{t("signIn")}</h2>
-          <div className="login-modes" role="tablist" aria-label={t("signInAs")}>
-            <button type="button" role="tab" aria-selected={mode === "staff"} className={`login-mode ${mode === "staff" ? "active" : ""}`} onClick={() => { setMode("staff"); setIdentifier(""); setError(""); }}>{t("adminLogin")}</button>
-            <button type="button" role="tab" aria-selected={mode === "member"} className={`login-mode ${mode === "member" ? "active" : ""}`} onClick={() => { setMode("member"); setIdentifier(""); setError(""); }}>{t("memberLogin")}</button>
-          </div>
-          <div className="field" style={{ marginBottom: 15 }}><label htmlFor="login-identifier">{t(mode === "member" ? "memberCodeOrEmail" : "emailOrPhone")}</label><input id="login-identifier" type="text" autoComplete="username" placeholder={t(mode === "member" ? "memberCodeOrEmailPlaceholder" : "emailOrPhonePlaceholder")} required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></div>
-          <div className="field"><label htmlFor="login-password">{t("password")}</label><input id="login-password" type="password" autoComplete="current-password" placeholder={t("passwordPlaceholder")} required value={password} onChange={(event) => setPassword(event.target.value)} /></div>
+          <h2 id="login-form-title" className="page-title">{title}</h2>
+          {view === "login" ? <>
+            <div className="login-modes" role="tablist" aria-label={t("signInAs")}>
+              <button type="button" role="tab" aria-selected={mode === "staff"} className={`login-mode ${mode === "staff" ? "active" : ""}`} onClick={() => { setMode("staff"); setIdentifier(""); setError(""); }}>{t("adminLogin")}</button>
+              <button type="button" role="tab" aria-selected={mode === "member"} className={`login-mode ${mode === "member" ? "active" : ""}`} onClick={() => { setMode("member"); setIdentifier(""); setError(""); }}>{t("memberLogin")}</button>
+            </div>
+            <div className="field" style={{ marginBottom: 15 }}><label htmlFor="login-identifier">{t(mode === "member" ? "memberCodeOrEmail" : "emailOrPhone")}</label><input id="login-identifier" type="text" autoComplete="username" placeholder={t(mode === "member" ? "memberCodeOrEmailPlaceholder" : "emailOrPhonePlaceholder")} required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></div>
+            <div className="field"><label htmlFor="login-password">{t("password")}</label><input id="login-password" type="password" autoComplete="current-password" placeholder={t("passwordPlaceholder")} required value={password} onChange={(event) => setPassword(event.target.value)} /></div>
+          </> : view === "firstChange" ? <>
+            <p className="login-help">{t("firstLoginPasswordHelp")}</p>
+            <div className="field"><label htmlFor="first-new-password">{t("newPassword")}</label><input id="first-new-password" type="password" autoComplete="new-password" minLength={6} maxLength={72} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></div>
+            <div className="field"><label htmlFor="first-confirm-password">{t("confirmPassword")}</label><input id="first-confirm-password" type="password" autoComplete="new-password" minLength={6} maxLength={72} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></div>
+          </> : view === "resetRequest" ? <>
+            <p className="login-help">{t("forgotPasswordHelp")}</p>
+            <div className="field"><label htmlFor="reset-phone">{t("phone")}</label><input id="reset-phone" type="tel" autoComplete="tel" required value={phone} onChange={(event) => setPhone(event.target.value)} /></div>
+          </> : view === "resetVerify" ? <>
+            <p className="login-help">{t("otpSentNotice")}</p>
+            <div className="field"><label htmlFor="reset-code">{t("verificationCode")}</label><input id="reset-code" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))} /></div>
+          </> : <>
+            <p className="login-help">{t("changePasswordHelp")}</p>
+            <div className="field"><label htmlFor="reset-new-password">{t("newPassword")}</label><input id="reset-new-password" type="password" autoComplete="new-password" minLength={6} maxLength={72} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></div>
+            <div className="field"><label htmlFor="reset-confirm-password">{t("confirmPassword")}</label><input id="reset-confirm-password" type="password" autoComplete="new-password" minLength={6} maxLength={72} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></div>
+          </>}
+          {notice && <div className="login-notice" role="status">{notice}</div>}
           {error && <div className="login-error" role="alert">{error}</div>}
-          <button className="button button-primary" disabled={busy}>{busy ? t("loading") : t("signIn")}<span aria-hidden="true">→</span></button>
+          <button className="button button-primary" disabled={busy}>{busy ? t("loading") : view === "login" ? t("signIn") : view === "firstChange" ? t("savePassword") : view === "resetRequest" ? t("sendVerificationCode") : view === "resetVerify" ? t("verifyCode") : t("resetPassword")}<span aria-hidden="true">→</span></button>
+          {view === "login" ? <button type="button" className="login-forgot-link" onClick={openPasswordReset}>{t("forgotPassword")}</button>
+            : <button type="button" className="login-forgot-link" onClick={returnToLogin}>{t("backToSignIn")}</button>}
         </form>
       </section>
     </div>
@@ -907,7 +996,7 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
                   ["name", "schoolName"], ["slug", "urlSlug"], ["city", "city"], ["region", "region"],
                   ["contactEmail", "contactEmail"], ["contactPhone", "contactPhone"],
                   ["adminEmail", "administratorEmail"], ["adminPassword", "newPassword"],
-                ] as const).map(([key, label]) => <label className="field" key={key}><span>{t(label)}</span><input required={key === "name" || key === "slug"} type={key === "adminPassword" ? "password" : key === "adminEmail" ? "email" : "text"} minLength={key === "adminPassword" ? 12 : undefined} autoComplete={key === "adminPassword" ? "new-password" : key === "adminEmail" ? "email" : undefined} value={String(tenantDraft[key] ?? "")} onChange={(event) => setTenantDraft((current) => ({ ...current, [key]: event.target.value }))} /></label>)}
+                ] as const).map(([key, label]) => <label className="field" key={key}><span>{t(label)}</span><input required={key === "name" || key === "slug"} type={key === "adminPassword" ? "password" : key === "adminEmail" ? "email" : "text"} minLength={key === "adminPassword" ? 6 : undefined} autoComplete={key === "adminPassword" ? "new-password" : key === "adminEmail" ? "email" : undefined} value={String(tenantDraft[key] ?? "")} onChange={(event) => setTenantDraft((current) => ({ ...current, [key]: event.target.value }))} /></label>)}
               </div>
               <div className="platform-school-logo-edit">
                 <span className="settings-logo-preview">{tenantDraft.logoUrl ? <img src={secureFileUrl(tenantDraft.logoUrl)} alt={t("institutionLogo")} /> : <LibraryBig size={20} />}</span>
@@ -939,7 +1028,7 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
                   ["initialAdminPassword", "temporaryPasswordHelp", true],
                 ] as const).map(([key, label, required]) => <label className="field" key={key}><span>{t(label)}</span>
                   <input required={required} type={key === "initialAdminPassword" ? "password" : key.toLowerCase().includes("email") ? "email" : "text"}
-                    minLength={key === "initialAdminPassword" ? 12 : undefined}
+                    minLength={key === "initialAdminPassword" ? 6 : undefined}
                     autoComplete={key === "initialAdminPassword" ? "new-password" : undefined}
                     value={newSchool[key]} onChange={(event) => updateNewSchool(key, event.target.value)} />
                 </label>)}
@@ -996,8 +1085,8 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
           <div className="panel-head"><div><div className="panel-title">{t("changePassword")}</div><div className="panel-subtitle">{t("changePasswordHelp")}</div></div><KeyRound size={16} /></div>
           <div className="platform-form">
             <label className="field"><span>{t("currentPassword")}</span><input required type="password" autoComplete="current-password" value={profilePassword.currentPassword} onChange={(event) => setProfilePassword((current) => ({ ...current, currentPassword: event.target.value }))} /></label>
-            <label className="field"><span>{t("newPassword")}</span><input required type="password" minLength={12} autoComplete="new-password" value={profilePassword.newPassword} onChange={(event) => setProfilePassword((current) => ({ ...current, newPassword: event.target.value }))} /></label>
-            <label className="field"><span>{t("confirmPassword")}</span><input required type="password" minLength={12} autoComplete="new-password" value={profilePassword.confirmPassword} onChange={(event) => setProfilePassword((current) => ({ ...current, confirmPassword: event.target.value }))} /></label>
+            <label className="field"><span>{t("newPassword")}</span><input required type="password" minLength={6} maxLength={72} autoComplete="new-password" value={profilePassword.newPassword} onChange={(event) => setProfilePassword((current) => ({ ...current, newPassword: event.target.value }))} /></label>
+            <label className="field"><span>{t("confirmPassword")}</span><input required type="password" minLength={6} maxLength={72} autoComplete="new-password" value={profilePassword.confirmPassword} onChange={(event) => setProfilePassword((current) => ({ ...current, confirmPassword: event.target.value }))} /></label>
             <button type="submit" className="button button-primary" disabled={busy}><Check size={14} />{busy ? t("saving") : t("savePassword")}</button>
           </div>
         </form>
@@ -1436,10 +1525,16 @@ function App() {
         if (form.password) payload.password = form.password;
       }
       if ((page === "books" || page === "examSheets") && !payload.copies) payload.copies = 1;
-      if (editing) await api.put(`${config.endpoint.split("?")[0]}/${editing.id}`, payload);
-      else await api.post(config.endpoint.split("?")[0], payload);
+      if (page === "students" || page === "staff") {
+        const languageCode = (i18n.resolvedLanguage || i18n.language).split("-")[0];
+        payload.language = languageCode === "am" || languageCode === "om" ? languageCode : "en";
+      }
+      const saved = editing
+        ? await api.put<{ onboardingSmsSent?: boolean }>(`${config.endpoint.split("?")[0]}/${editing.id}`, payload)
+        : await api.post<{ onboardingSmsSent?: boolean }>(config.endpoint.split("?")[0], payload);
       setModal(null);
-      setSuccess(t("recordSaved"));
+      setSuccess(saved.onboardingSmsSent === true ? t("temporaryPasswordSmsSent")
+        : saved.onboardingSmsSent === false ? t("temporaryPasswordSmsNotSent") : t("recordSaved"));
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to save record.");
@@ -1894,6 +1989,7 @@ function App() {
       const baseEndpoint = pageConfig[page].endpoint.split("?")[0];
       const coreKeys = new Set([...pageConfig[page].fields.map((field) => field.key), "customFields"]);
       const customKeys = new Set(customFields.map((field) => field.key));
+      let onboardingSmsFailures = 0;
       for (const row of rows) {
         if (page === "students" || page === "staff") row.type = page === "students" ? "STUDENT" : "TEACHER";
         const customValues = typeof row.customFields === "string" ? JSON.parse(row.customFields || "{}") as Record<string, unknown> : {};
@@ -1904,10 +2000,16 @@ function App() {
         }
         const payload = Object.fromEntries(Object.entries(row).filter(([key]) => coreKeys.has(key)));
         if (Object.keys(customValues).length) payload.customFields = customValues;
-        if (page === "students" || page === "staff") payload.type = page === "students" ? "STUDENT" : "TEACHER";
-        await api.post(baseEndpoint, payload);
+        if (page === "students" || page === "staff") {
+          payload.type = page === "students" ? "STUDENT" : "TEACHER";
+          const languageCode = (i18n.resolvedLanguage || i18n.language).split("-")[0];
+          payload.language = languageCode === "am" || languageCode === "om" ? languageCode : "en";
+        }
+        const created = await api.post<{ onboardingSmsSent?: boolean }>(baseEndpoint, payload);
+        if (created.onboardingSmsSent === false) onboardingSmsFailures += 1;
       }
-      setSuccess(`${rows.length} ${t("recordsImported")}`);
+      setSuccess(`${rows.length} ${t("recordsImported")}${onboardingSmsFailures
+        ? ` ${t("bulkOnboardingSmsWarning", { count: onboardingSmsFailures })}` : ""}`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to import this file.");
@@ -2185,7 +2287,7 @@ function App() {
                 : <FieldInput key={field.key} label={customFields.some((custom) => custom.key === field.key) ? (i18n.language === "am" ? field.labelAm || field.label : field.label) : t(field.label)} name={field.key} value={form[field.key] || ""} type={field.type === "number" || field.type === "email" || field.type === "date" || field.type === "tel" || field.type === "url" ? field.type : "text"} step={field.key === "value" ? "0.01" : undefined} required={field.required} placeholder={field.placeholder ? t(field.placeholder) : undefined} onChange={(value) => setForm({ ...form, [field.key]: value })} />))}
             {(page === "books" || page === "examSheets") && <label className="button"><ExternalLink size={13} />{t("uploadFile")}<input type="file" accept=".pdf,.jpg,.jpeg,.png,.gif,.webp" hidden disabled={busy} onChange={(event) => void uploadRecordFile(event)} /></label>}
             {(page === "students" || page === "staff") && <>
-              <FieldInput label={t("portalPassword")} name="patron-portal-password" value={form.password || ""} onChange={(value) => setForm({ ...form, password: value })} type="password" placeholder={t("portalPasswordPlaceholder")} minLength={12} autoComplete="new-password" />
+              {editing || !form.phone ? <FieldInput label={t("portalPassword")} name="patron-portal-password" value={form.password || ""} onChange={(value) => setForm({ ...form, password: value })} type="password" placeholder={t("portalPasswordPlaceholder")} minLength={6} autoComplete="new-password" /> : null}
               <p className="form-help">{t("patronPasswordHelp")}</p>
             </>}
           </div>
@@ -2605,7 +2707,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     event.preventDefault();
     setPasswordError("");
     setSuccess("");
-    if (passwordDraft.newPassword.length < 12) {
+    if (passwordDraft.newPassword.length < 6) {
       setPasswordError(t("passwordMinimumLength"));
       return;
     }
@@ -2924,7 +3026,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
             const label = field === "currentPassword" ? t("currentPassword") : field === "newPassword" ? t("newPassword") : t("confirmPassword");
             return <label className="field" key={field}><span>{label}</span>
               <span className="portal-password-input">
-                <input autoFocus={field === "currentPassword"} required minLength={field === "currentPassword" ? undefined : 12}
+                <input autoFocus={field === "currentPassword"} required minLength={field === "currentPassword" ? undefined : 6}
                   type={passwordVisibility[visibility] ? "text" : "password"} autoComplete={autocomplete}
                   value={passwordDraft[field]} onChange={(event) => setPasswordDraft((draft) => ({ ...draft, [field]: event.target.value }))} />
                 <button type="button" className="portal-password-visibility" aria-label={passwordVisibility[visibility] ? t("hidePassword") : t("showPassword")}
@@ -3803,8 +3905,8 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
       <div className="settings-body">
         <div className="form-grid">
           <FieldInput label={t("currentPassword")} name="current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={setCurrentPassword} required />
-          <FieldInput label={t("newPassword")} name="new-password" type="password" autoComplete="new-password" value={newPassword} onChange={setNewPassword} minLength={12} required />
-          <FieldInput label={t("confirmPassword")} name="confirm-password" type="password" autoComplete="new-password" value={confirmPassword} onChange={setConfirmPassword} minLength={12} required />
+          <FieldInput label={t("newPassword")} name="new-password" type="password" autoComplete="new-password" value={newPassword} onChange={setNewPassword} minLength={6} required />
+          <FieldInput label={t("confirmPassword")} name="confirm-password" type="password" autoComplete="new-password" value={confirmPassword} onChange={setConfirmPassword} minLength={6} required />
         </div>
         {passwordError && <div className="notice" role="alert">{passwordError}</div>}
         <div className="settings-actions"><button className="button button-primary" disabled={busy}><Check size={13} />{t("savePassword")}</button></div>

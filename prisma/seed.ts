@@ -15,13 +15,13 @@ const prisma = new PrismaClient({ adapter });
 async function main() {
   const email = process.env.LIBRARY_ADMIN_EMAIL;
   const password = process.env.LIBRARY_ADMIN_PASSWORD;
-  if (!email || !password || password.length < 12) {
-    throw new Error("Set LIBRARY_ADMIN_EMAIL and LIBRARY_ADMIN_PASSWORD (at least 12 characters) before seeding.");
+  if (!email || !password || password.length < 6) {
+    throw new Error("Set LIBRARY_ADMIN_EMAIL and LIBRARY_ADMIN_PASSWORD (at least 6 characters) before seeding.");
   }
   const platformEmail = (process.env.PLATFORM_OWNER_EMAIL || "admin@library.com").toLowerCase().trim();
   const platformPassword = process.env.PLATFORM_OWNER_PASSWORD;
-  if (platformPassword && platformPassword.length < 12) {
-    throw new Error("PLATFORM_OWNER_PASSWORD must contain at least 12 characters.");
+  if (platformPassword && platformPassword.length < 6) {
+    throw new Error("PLATFORM_OWNER_PASSWORD must contain at least 6 characters.");
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(platformEmail)) {
     throw new Error("PLATFORM_OWNER_EMAIL must be a valid email address.");

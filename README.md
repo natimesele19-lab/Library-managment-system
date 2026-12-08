@@ -1,6 +1,6 @@
 # Libra Library Management System
 
-A bilingual (English / Amharic) library management application built with React, Vite, Express, Prisma, and PostgreSQL.
+A multilingual (English, Amharic, and Afaan Oromo) library management application built with React, Vite, Express, Prisma, and PostgreSQL.
 
 ## Requirements
 
@@ -39,18 +39,22 @@ The web app runs at `http://localhost:5173`; the API runs at `http://localhost:4
 - Staff-only Cloudinary uploads for supported image, PDF, and audio files; PDF files open in the in-app viewer through authenticated backend routes using short-lived, Cloudinary-signed download URLs. Other supported media retain secure Cloudinary URLs, and existing local media remains available through the API file-delivery fallback.
 - Camera-based QR/barcode scanning for checkout and returns (requires HTTPS or localhost and camera permission).
 - Daily overdue reminder emails with persisted per-book/per-day delivery records; configure SMTP to enable delivery.
-- Separate staff and student/teacher sign-in with distinct role tabs; members can use their member code or email and are restricted to their personal portal. Admins can set or reset a portal password while adding or editing a patron, or use the dedicated password action; member codes can be custom or auto-generated. Passwords are stored as hashes on linked portal accounts; there is no public account registration.
+- Separate staff and student/teacher sign-in with distinct role tabs; members can use their member code, email, or Ethiopian phone number and are restricted to their personal portal. New student/teacher accounts created with a valid phone number receive a generated temporary password by SMS Ethiopia and must choose a new password at first sign-in. Existing accounts keep their current password and do not require a forced change. Login includes a rate-limited SMS one-time-code password reset. Passwords must contain at least 6 characters and are stored as hashes on linked portal accounts; there is no public account registration.
 - Member dashboard with active loans, due dates, currently accrued overdue fines, and returned-loan history; searchable catalog with online reservation requests and cancellation. Staff have a live-refreshing reservation queue to approve, issue (creating an active loan and updating book availability), or cancel requests.
 - Student and teacher portals include a searchable Digital Media tab for linked books, exam sheets, PDFs, and other digital resources, with in-app PDF previews delivered through the authenticated backend.
 
 ## API outline
 
-All endpoints below (except health and sign-in) require `Authorization: Bearer <token>`.
+All endpoints below (except health, public settings/catalog, sign-in, and password recovery/first-login setup) require `Authorization: Bearer <token>`.
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | POST | `/api/auth/login` | Sign in and receive an 8-hour access token |
 | GET | `/api/auth/me` | Read the signed-in account |
+| POST | `/api/auth/first-login-change` | Set a permanent password using the short-lived first-login setup token |
+| POST | `/api/auth/password-reset/request` | Request a short-lived reset code by registered Ethiopian mobile number |
+| POST | `/api/auth/password-reset/verify` | Verify a reset code and receive a short-lived reset token |
+| POST | `/api/auth/password-reset/complete` | Set a new password using a verified reset token |
 | GET | `/api/public/settings` | Read public library branding and interface text |
 | GET | `/api/public/catalog` | Read a small public preview of recently updated books |
 | GET, POST, PUT | `/api/admin/settings` | Read or update operational settings and English/Amharic interface text (admin only; platform identity, landing-page content, and footer notices are Super Admin only) |
@@ -93,13 +97,21 @@ All endpoints below (except health and sign-in) require `Authorization: Bearer <
 
 `npm run db:reset` drops all data in the configured PostgreSQL database and recreates the schema; use it only when you intend to reset the database. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `EMAIL_FROM` in `.env` to enable daily overdue reminders; reminders are skipped with an explicit warning if SMTP is not configured. Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in `.env` to enable staff Cloudinary uploads. Configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` on the API server to enable Web Push; generate a key pair with `npx web-push generate-vapid-keys` and use a `mailto:` or HTTPS subject. The private key must remain server-side; only the public key is exposed to authenticated clients. Missing VAPID settings leave reservation creation and updates working, but skip push delivery. The client accepts `VITE_API_URL` as either the deployed API origin or its `/api` root; all frontend API requests, including borrowing and reservation deletes, use this centralized base URL. Configure `CLIENT_ORIGIN`, `UPLOAD_DIR` (for legacy local media), and the database and signing secrets for the deployment environment. Back up the database and Cloudinary assets separately. The browser-only document and spreadsheet parsers are build dependencies; the production API can be installed with `npm ci --omit=dev` after building the client and server.
 
-The additive tenant migration creates a `default` school, assigns existing library records to it, and adds tenant-scoped uniqueness without deleting existing tables or records. It also adds the platform-owner role and tenant foreign keys. Generate the Prisma client and apply pending migrations before deploying the updated API. For a database whose migration history is already managed by Prisma, run `npm run db:generate` and `npm run db:deploy`. For a fresh local database, `npm run db:push` can synchronize the schema before seeding. If an existing database was created with `db:push` and does not have matching Prisma migration history, do not run `db:deploy` blindly; back up the database and baseline its migration history first. Never use `npm run db:reset` to upgrade or migrate an existing library database.
+Configure these API-server environment variables in Render to enable SMS delivery:
+
+- `SMS_ETHIOPIA_API_KEY`: API key from the SMS Ethiopia dashboard.
+- `SMS_ETHIOPIA_SENDER_ID`: approved sender ID configured for the account.
+- `SMS_ETHIOPIA_API_URL`: `https://smsethiopia.com/api/sms/send`.
+
+The SMS Ethiopia send API uses the `KEY` request header and a JSON body containing `msisdn` and `text`; approved sender IDs are associated with the API key and are not sent as a payload field. Messages use the normalized international digits format (for example, `251911234567`). If SMS settings are absent or delivery fails, the app logs a safe warning and keeps account creation working; the UI reports that the onboarding SMS was not sent. Do not put these credentials in frontend environment variables.
+
+The additive tenant migration creates a `default` school, assigns existing library records to it, and adds tenant-scoped uniqueness without deleting existing tables or records. The password-authentication migration only adds `User.mustChangePassword` with a `false` default and a reset-challenge table; it does not rewrite existing password hashes. Generate the Prisma client and apply pending migrations before deploying the updated API. For a database whose migration history is already managed by Prisma, run `npm run db:generate` and `npm run db:deploy`. For a fresh local database, `npm run db:push` can synchronize the schema before seeding. If an existing database was created with `db:push` and does not have matching Prisma migration history, do not run `db:deploy` blindly; back up the database and baseline its migration history first. Never use `npm run db:reset` to upgrade or migrate an existing library database.
 
 ## Notes for production deployment
 
 For a production build, install all dependencies, configure the database URL, run `npm run db:generate`, apply pending migrations using the database's established migration workflow, and run `npm run build`; seed the school admin and, if configured, platform owner before pruning development dependencies. The build emits the static client in `dist/` and the compiled API in `dist-server/`. The API can then run with production dependencies using `npm start`.
 
-Use HTTPS, a managed database, private persistent file storage, and a secret manager. Restrict CORS to the deployed client origin. Back up the database and uploaded media, rotate JWT secrets, and configure monitoring and a trusted SMTP relay. Camera access only works in secure browser contexts. Student/teacher login accounts must be created by library staff; patrons sign in with their member code or email and the password provided by staff. Distribute initial passwords securely and request a password change through approved operational procedures. Push notifications require a supported browser and HTTPS; on iPhone/iPad they require Libra to be installed as a Home Screen app. Patron self-service password reset/email verification and a dedicated camera barcode scanner peripheral are outside this starter.
+Use HTTPS, a managed database, private persistent file storage, and a secret manager. Restrict CORS to the deployed client origin. Back up the database and uploaded media, rotate JWT secrets, and configure monitoring and a trusted SMTP relay. Camera access only works in secure browser contexts. Student/teacher login accounts must be created by library staff; accounts created with a valid mobile number receive an initial password by SMS and require a first-sign-in password change. Push notifications require a supported browser and HTTPS; on iPhone/iPad they require Libra to be installed as a Home Screen app.
 
 ## Cloudflare Workers setup (configuration only)
 

@@ -48,6 +48,7 @@ model User {
   username          String?            @unique
   email             String
   passwordHash      String
+  mustChangePassword Boolean            @default(false)
   role              UserRole           @default(LIBRARIAN)
   active            Boolean            @default(true)
   createdAt         DateTime           @default(now())
@@ -57,10 +58,24 @@ model User {
   finePayments      FinePayment[]      @relation("FineReceived")
   patronId          String?            @unique
   patron            Patron?            @relation(fields: [patronId], references: [id], onDelete: Cascade)
+  passwordReset     PasswordResetChallenge?
 
   @@unique([tenantId, email])
   @@index([role, active])
   @@index([tenantId, role, active])
+}
+
+model PasswordResetChallenge {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash   String
+  expiresAt  DateTime
+  attempts   Int      @default(0)
+  verifiedAt DateTime?
+  createdAt  DateTime @default(now())
+
+  @@index([expiresAt])
 }
 
 model Book {

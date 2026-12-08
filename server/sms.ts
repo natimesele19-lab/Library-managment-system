@@ -18,12 +18,39 @@ export function smsLanguage(value: unknown): SmsLanguage {
   return value === "am" || value === "om" ? value : "en";
 }
 
+function providerErrorMessage(result: unknown): string | undefined {
+  if (!result || typeof result !== "object") return undefined;
+  for (const key of ["message", "error", "detail", "description"]) {
+    const value = (result as Record<string, unknown>)[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (value && typeof value === "object" && "message" in value) {
+      const nestedMessage = value.message;
+      if (typeof nestedMessage === "string" && nestedMessage.trim()) return nestedMessage.trim();
+    }
+  }
+  return undefined;
+}
+
+function safeProviderError(value: string, apiKey: string, message: string, phone: string): string {
+  let safeMessage = value;
+  const secrets = [
+    apiKey,
+    message,
+    phone,
+    `+${phone}`,
+    `0${phone.slice(3)}`,
+    ...message.split(/[^A-Za-z0-9_-]+/).filter((part) => part.length === 12 || /^\d{6}$/.test(part)),
+  ].filter(Boolean);
+  for (const secret of secrets) safeMessage = safeMessage.split(secret).join("[REDACTED]");
+  safeMessage = safeMessage.replace(/\b(api[\s_-]*key|password|token|secret)\b(\s*[:=]\s*)[^\s,;]+/gi, "$1$2[REDACTED]");
+  return safeMessage.slice(0, 300);
+}
+
 export async function sendSms(phone: string, message: string): Promise<boolean> {
   const apiKey = process.env.SMS_ETHIOPIA_API_KEY?.trim();
-  const senderId = process.env.SMS_ETHIOPIA_SENDER_ID?.trim();
-  const apiUrl = process.env.SMS_ETHIOPIA_API_URL?.trim();
-  if (!apiKey || !senderId || !apiUrl) {
-    console.warn("SMS delivery is disabled: configure SMS_ETHIOPIA_API_KEY, SMS_ETHIOPIA_SENDER_ID, and SMS_ETHIOPIA_API_URL.");
+  const apiUrl = process.env.SMS_ETHIOPIA_API_URL?.trim() || "https://smsethiopia.com/api/sms/send";
+  if (!apiKey) {
+    console.warn("SMS delivery is disabled: configure SMS_ETHIOPIA_API_KEY.");
     return false;
   }
 
@@ -45,13 +72,26 @@ export async function sendSms(phone: string, message: string): Promise<boolean> 
       body: JSON.stringify({ msisdn: normalizedPhone, text: message }),
       signal: AbortSignal.timeout(10000),
     });
+    const responseText = await response.text();
+    let result: unknown;
+    try {
+      result = JSON.parse(responseText);
+    } catch {
+      result = null;
+    }
+    const providerMessage = providerErrorMessage(result) || (!response.ok ? responseText.trim() : undefined);
     if (!response.ok) {
-      console.error("SMS Ethiopia delivery failed.", { statusCode: response.status });
+      console.error("SMS Ethiopia delivery failed.", {
+        statusCode: response.status,
+        ...(providerMessage ? { providerError: safeProviderError(providerMessage, apiKey, message, normalizedPhone) } : {}),
+      });
       return false;
     }
-    const result: unknown = await response.json().catch(() => null);
     if (!result || typeof result !== "object" || !("status" in result) || result.status !== "success") {
-      console.error("SMS Ethiopia rejected the delivery request.");
+      console.error("SMS Ethiopia rejected the delivery request.", {
+        statusCode: response.status,
+        ...(providerMessage ? { providerError: safeProviderError(providerMessage, apiKey, message, normalizedPhone) } : {}),
+      });
       return false;
     }
     return true;

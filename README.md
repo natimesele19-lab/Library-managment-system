@@ -100,10 +100,9 @@ All endpoints below (except health, public settings/catalog, sign-in, and passwo
 Configure these API-server environment variables in Render to enable SMS delivery:
 
 - `SMS_ETHIOPIA_API_KEY`: API key from the SMS Ethiopia dashboard.
-- `SMS_ETHIOPIA_SENDER_ID`: approved sender ID configured for the account.
-- `SMS_ETHIOPIA_API_URL`: `https://smsethiopia.com/api/sms/send`.
+- `SMS_ETHIOPIA_API_URL`: optional; defaults to `https://smsethiopia.com/api/sms/send`.
 
-The SMS Ethiopia send API uses the `KEY` request header and a JSON body containing `msisdn` and `text`; approved sender IDs are associated with the API key and are not sent as a payload field. Messages use the normalized international digits format (for example, `251911234567`). If SMS settings are absent or delivery fails, the app logs a safe warning and keeps account creation working; the UI reports that the onboarding SMS was not sent. Do not put these credentials in frontend environment variables.
+Configure an approved sender ID on the SMS Ethiopia account; it is associated with the API key and is not sent as a separate request field. The send API uses the `KEY` request header and a JSON body containing `msisdn` and `text`. Messages use the normalized international digits format (for example, `251911234567`). If the API key is absent or delivery fails, the app logs safe diagnostics and keeps account creation working; the UI reports that the onboarding SMS was not sent. Do not put these credentials in frontend environment variables.
 
 The additive tenant migration creates a `default` school, assigns existing library records to it, and adds tenant-scoped uniqueness without deleting existing tables or records. The password-authentication migration only adds `User.mustChangePassword` with a `false` default and a reset-challenge table; it does not rewrite existing password hashes. Generate the Prisma client and apply pending migrations before deploying the updated API. For a database whose migration history is already managed by Prisma, run `npm run db:generate` and `npm run db:deploy`. For a fresh local database, `npm run db:push` can synchronize the schema before seeding. If an existing database was created with `db:push` and does not have matching Prisma migration history, do not run `db:deploy` blindly; back up the database and baseline its migration history first. Never use `npm run db:reset` to upgrade or migrate an existing library database.
 

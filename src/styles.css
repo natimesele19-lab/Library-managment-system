@@ -1586,3 +1586,63 @@ button { cursor: pointer; }
   .stat-card,.report-card,.record-card,.exam-sheet-card,.book-category-count,.notification-card,.portal-book,.portal-media-item,.button,.activity-table tbody tr,.data-table tbody tr,.pagination-button { transition: none !important; }
   .stat-card:hover,.report-card:hover,.record-card:hover,.exam-sheet-card:hover,.book-category-count:hover,.notification-card:hover,.portal-book:hover,.portal-media-item:hover,.button:hover:not(:disabled) { transform: none; }
 }
+
+.video-reservations-page { display: grid; gap: 14px; min-width: 0; }
+.video-reservations-page > .page-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.video-reservation-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
+.video-pending-badge { padding: 6px 9px; border: 1px solid #f0dfb8; border-radius: 20px; color: #825e20; background: #fff8e9; font: inherit; font-size: 10px; font-weight: 700; cursor: pointer; }
+.video-section-management,.video-booking-panel,.video-schedule-panel { overflow: hidden; }
+.video-section-toolbar { display: grid; grid-template-columns: minmax(110px,.35fr) minmax(260px,1fr); align-items: end; gap: 12px; padding: 6px 18px 12px; }
+.video-section-add { display: flex; align-items: end; gap: 9px; }
+.video-section-add .field { flex: 1; }
+.video-section-list { display: grid; gap: 7px; padding: 0 18px 17px; }
+.video-section-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px; border: 1px solid #edf0f1; border-radius: 7px; }
+.video-section-row input { min-width: 90px; flex: 1; padding: 8px; border: 1px solid #e4e9e7; border-radius: 6px; color: #34413b; background: #fff; font: inherit; font-size: 11px; }
+.video-section-row > span { min-width: 48px; color: #65756a; font-size: 10px; }
+.video-section-row.inactive { opacity: .68; }
+.video-booking-form { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; padding: 8px 18px 18px; }
+.video-booking-form .video-notes-field { grid-column: span 2; }
+.video-booking-actions { display: flex; align-items: end; gap: 8px; }
+.video-reservation-filters { display: grid; grid-template-columns: repeat(6,minmax(120px,1fr)); gap: 10px; padding: 8px 16px 14px; }
+.video-reservation-filters .field { min-width: 0; }
+.video-reservation-filters .field input,.video-reservation-filters .field select { min-width: 0; width: 100%; }
+.video-reservation-table { min-width: 1050px; }
+.video-reservation-table td strong { display: block; color: #34413b; }
+.video-reservation-link,.video-date-key { display: block; margin-top: 3px; color: #4a8062; font-size: 9px; }
+.video-row-actions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 160px; }
+.video-row-actions .button { padding: 6px 8px; white-space: nowrap; }
+.video-status-badge { display: inline-flex; padding: 4px 7px; border-radius: 12px; color: #71561b; background: #fff2cc; font-size: 9px; font-weight: 700; white-space: nowrap; }
+.video-status-approved,.video-status-completed { color: #2f704a; background: #e4f4e9; }
+.video-status-rejected { color: #a33e39; background: #fde9e7; }
+.video-status-cancelled { color: #5e6863; background: #edf0ef; }
+.dark .video-pending-badge { color: #ebcf8c; border-color: #54482d; background: #383222; }
+.dark .video-section-row { border-color: #2b3a34; }
+.dark .video-section-row input,.dark .video-booking-form .field textarea { border-color: #35463e; color: #e0e9e4; background: #202d28; }
+.dark .video-section-row > span { color: #b8c6be; }
+.dark .video-reservation-table td strong { color: #d3ded8; }
+.dark .video-reservation-link,.dark .video-date-key { color: #9dc9aa; }
+.dark .video-status-badge { color: #ebcf8c; background: #3d3325; }
+.dark .video-status-approved,.dark .video-status-completed { color: #a8d7b7; background: #263a2e; }
+.dark .video-status-rejected { color: #efb0a9; background: #422d2b; }
+.dark .video-status-cancelled { color: #c0cbc5; background: #303a36; }
+@media (max-width: 900px) {
+  .video-reservation-filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .video-booking-form { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 560px) {
+  .video-reservations-page > .page-heading { flex-direction: column; }
+  .video-reservation-tools { justify-content: flex-start; }
+  .video-section-toolbar { grid-template-columns: 1fr; }
+  .video-section-add { align-items: stretch; flex-direction: column; }
+  .video-section-row { flex-wrap: wrap; }
+  .video-section-row input { flex-basis: 100%; }
+  .video-booking-form,.video-reservation-filters { grid-template-columns: minmax(0,1fr); }
+  .video-booking-form .video-notes-field { grid-column: auto; }
+}
+@media print {
+  .video-reservations-page,.video-reservations-page * { visibility: visible !important; }
+  .video-reservations-page { position: absolute !important; inset: 0 !important; display: block !important; width: 100% !important; padding: 0 !important; }
+  .video-booking-panel,.video-section-management,.video-reservation-tools,.video-reservation-filters,.video-row-actions,.video-reservation-link { display: none !important; }
+  .video-reservation-table { min-width: 0 !important; font-size: 8pt !important; }
+  .video-reservation-table th,.video-reservation-table td { padding: 5px !important; font-size: 8pt !important; }
+}

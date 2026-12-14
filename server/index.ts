@@ -13,7 +13,7 @@ import { sendNotification, setVapidDetails } from "web-push";
 import { v2 as cloudinary, type UploadApiResponse } from "cloudinary";
 import multer from "multer";
 import { PDFDocument } from "pdf-lib";
-import { FormEntity, Prisma, type PatronType } from "@prisma/client";
+import { FormEntity, Prisma, VideoReservationStatus, type PatronType } from "@prisma/client";
 import { authenticate, requireAdmin, requirePlatformAdmin, requireStaff, type AuthRequest } from "./auth.js";
 import { prisma } from "./prisma.js";
 import { sendDailyOverdueReminders } from "./reminders.js";
@@ -620,7 +620,7 @@ app.use("/api", authenticate, (req: AuthRequest, res: Response, next: NextFuncti
   runWithTenant(req.tenantId ?? null, () => {
     if (req.user?.role !== "MEMBER") { next(); return; }
     const memberRead = req.method === "GET" && (
-      ["/books", "/books/categories", "/exam-sheets", "/auth/me", "/portal/me", "/portal/loans", "/portal/reservations", "/media", "/push/vapid-public-key"].includes(req.path) ||
+      ["/books", "/books/categories", "/exam-sheets", "/auth/me", "/portal/me", "/portal/loans", "/portal/reservations", "/media", "/push/vapid-public-key", "/grade-sections", "/video-reservations", "/video-reservations/availability"].includes(req.path) ||
       /^\/(books|exam-sheets)\/[^/]+\/file$/.test(req.path) ||
       /^\/media\/[^/]+\/file$/.test(req.path)
     );
@@ -629,7 +629,9 @@ app.use("/api", authenticate, (req: AuthRequest, res: Response, next: NextFuncti
     const memberPushSubscription = (req.method === "POST" || req.method === "DELETE") &&
       req.path === "/push/subscriptions";
     const memberPasswordChange = req.method === "POST" && req.path === "/portal/change-password";
-    if (memberRead || memberReservation || memberPushSubscription || memberPasswordChange) { next(); return; }
+    const memberVideoReservation = ["POST", "PATCH", "DELETE"].includes(req.method) &&
+      (/^\/video-reservations(?:\/[^/]+(?:\/review)?)?$/.test(req.path));
+    if (memberRead || memberReservation || memberPushSubscription || memberPasswordChange || memberVideoReservation) { next(); return; }
     res.status(403).json({ error: "This account cannot access staff library operations." });
   });
 });
@@ -1451,6 +1453,365 @@ app.delete("/api/exam-sheets/:id", requireStaff, asyncRoute(async (req, res) => 
   if (await prisma.loanItem.count({ where: { examSheetId: examSheet.id } })) { res.status(409).json({ error: "An exam sheet with circulation history cannot be deleted." }); return; }
   await prisma.examSheet.delete({ where: { id: examSheet.id } });
   await audit(req, "DELETE", "EXAM_SHEET", examSheet.id);
+  res.status(204).end();
+}));
+
+const videoActiveStatuses = [VideoReservationStatus.PENDING, VideoReservationStatus.APPROVED];
+const isVideoManager = (req: AuthRequest) =>
+  req.user?.role === "ADMIN" || req.user?.role === "LIBRARIAN" ||
+  (req.user?.role === "SUPER_ADMIN" && Boolean(req.tenantId));
+const validVideoGrade = (value: unknown): number | null => {
+  const grade = typeof value === "number" ? value : typeof value === "string" && /^\d{1,2}$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(grade) && grade >= 1 && grade <= 12 ? grade : null;
+};
+const validVideoDate = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const daysInMonth = month === 13 ? (year % 4 === 3 ? 6 : 5) : 30;
+  return year > 0 && month >= 1 && month <= 13 && day >= 1 && day <= daysInMonth ? value.trim() : null;
+};
+const videoRequestBody = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+async function activeVideoSection(tenantId: string, sectionId: unknown, grade: number) {
+  if (sectionId === null || sectionId === undefined || sectionId === "") return null;
+  if (typeof sectionId !== "string") return undefined;
+  const section = await prisma.gradeSection.findFirst({
+    where: { id: sectionId, tenantId, grade, isActive: true },
+    select: { id: true, name: true },
+  });
+  return section || undefined;
+}
+type VideoReservationTransaction = Pick<typeof prisma, "$queryRaw" | "videoReservation">;
+async function lockVideoSlot(tx: VideoReservationTransaction, tenantId: string, date: string, grade: number, period: number) {
+  const lockKey = `${date}:${grade}:${period}`;
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${lockKey}))`;
+}
+async function videoSlotIsTaken(
+  tx: VideoReservationTransaction,
+  slot: { tenantId: string; date: string; grade: number; period: number; sectionId: string | null; excludeId?: string },
+): Promise<boolean> {
+  await lockVideoSlot(tx, slot.tenantId, slot.date, slot.grade, slot.period);
+  return Boolean(await tx.videoReservation.findFirst({
+    where: {
+      tenantId: slot.tenantId, ethiopianDate: slot.date, grade: slot.grade, period: slot.period,
+      status: { in: videoActiveStatuses },
+      ...(slot.excludeId ? { id: { not: slot.excludeId } } : {}),
+      ...(slot.sectionId ? { OR: [{ sectionId: null }, { sectionId: slot.sectionId }] } : {}),
+    },
+    select: { id: true },
+  }));
+}
+
+app.get("/api/grade-sections", asyncRoute(async (req, res) => {
+  const tenantId = req.tenantId;
+  if (!tenantId) { res.status(403).json({ error: "Select a school before managing sections." }); return; }
+  const isTeacher = req.user?.role === "MEMBER" &&
+    Boolean(req.user.patronId) &&
+    Boolean(await prisma.patron.findFirst({ where: { id: req.user!.patronId, type: "TEACHER", active: true, tenantId }, select: { id: true } }));
+  if (!isVideoManager(req) && !isTeacher) { res.status(403).json({ error: "Teacher or library staff access is required." }); return; }
+  const grade = req.query.grade === undefined ? undefined : validVideoGrade(req.query.grade);
+  if (req.query.grade !== undefined && grade === null) { res.status(400).json({ error: "Grade must be between 1 and 12." }); return; }
+  const includeInactive = isVideoManager(req) && req.query.includeInactive === "true";
+  res.json(await prisma.gradeSection.findMany({
+    where: { tenantId, ...(grade ? { grade } : {}), ...(!includeInactive ? { isActive: true } : {}) },
+    orderBy: [{ grade: "asc" }, { name: "asc" }],
+  }));
+}));
+
+app.post("/api/grade-sections", asyncRoute(async (req, res) => {
+  if (!isVideoManager(req)) { res.status(403).json({ error: "Library administrator access is required." }); return; }
+  const tenantId = req.tenantId;
+  const body = videoRequestBody(req.body);
+  if (!body) { res.status(400).json({ error: "A valid section request is required." }); return; }
+  const grade = validVideoGrade(body.grade);
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!tenantId || !grade || !name || name.length > 32) {
+    res.status(400).json({ error: "Enter a grade from 1 to 12 and a section name of up to 32 characters." });
+    return;
+  }
+  if (await prisma.gradeSection.findFirst({ where: { tenantId, grade, name }, select: { id: true } })) {
+    res.status(409).json({ error: "That section already exists for this grade." }); return;
+  }
+  const section = await prisma.gradeSection.create({ data: { tenantId, grade, name } });
+  await audit(req, "CREATE", "GRADE_SECTION", section.id);
+  res.status(201).json(section);
+}));
+
+app.patch("/api/grade-sections/:id", asyncRoute(async (req, res) => {
+  if (!isVideoManager(req)) { res.status(403).json({ error: "Library administrator access is required." }); return; }
+  const tenantId = req.tenantId;
+  const current = tenantId ? await prisma.gradeSection.findFirst({ where: { id: req.params.id, tenantId } }) : null;
+  if (!current) { res.status(404).json({ error: "Section not found." }); return; }
+  const body = videoRequestBody(req.body);
+  if (!body) { res.status(400).json({ error: "A valid section update is required." }); return; }
+  const data: Prisma.GradeSectionUpdateInput = {};
+  if ("name" in body) {
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 32) { res.status(400).json({ error: "Section name must contain 1 to 32 characters." }); return; }
+    if (await prisma.gradeSection.findFirst({ where: { tenantId: tenantId!, grade: current.grade, name, id: { not: current.id } }, select: { id: true } })) {
+      res.status(409).json({ error: "That section already exists for this grade." }); return;
+    }
+    data.name = name;
+  }
+  if ("isActive" in body) {
+    if (typeof body.isActive !== "boolean") { res.status(400).json({ error: "Section active status must be true or false." }); return; }
+    data.isActive = body.isActive;
+  }
+  if (!Object.keys(data).length) { res.status(400).json({ error: "Provide a section name or active status to update." }); return; }
+  const section = await prisma.gradeSection.update({ where: { id: current.id }, data });
+  await audit(req, "UPDATE", "GRADE_SECTION", section.id);
+  res.json(section);
+}));
+
+app.delete("/api/grade-sections/:id", asyncRoute(async (req, res) => {
+  if (!isVideoManager(req)) { res.status(403).json({ error: "Library administrator access is required." }); return; }
+  const tenantId = req.tenantId;
+  const current = tenantId ? await prisma.gradeSection.findFirst({ where: { id: req.params.id, tenantId } }) : null;
+  if (!current) { res.status(404).json({ error: "Section not found." }); return; }
+  const referenced = await prisma.videoReservation.count({ where: { tenantId: tenantId!, sectionId: current.id } });
+  if (referenced) {
+    const section = await prisma.gradeSection.update({ where: { id: current.id }, data: { isActive: false } });
+    await audit(req, "UPDATE", "GRADE_SECTION", section.id, { deactivated: true });
+    res.json(section);
+    return;
+  }
+  await prisma.gradeSection.delete({ where: { id: current.id } });
+  await audit(req, "DELETE", "GRADE_SECTION", current.id);
+  res.status(204).end();
+}));
+
+app.get("/api/video-reservations/teachers", asyncRoute(async (req, res) => {
+  if (!isVideoManager(req)) { res.status(403).json({ error: "Library staff access is required." }); return; }
+  const teachers = await prisma.patron.findMany({
+    where: { tenantId: req.tenantId!, type: "TEACHER", active: true },
+    orderBy: { name: "asc" }, select: { id: true, name: true, memberCode: true },
+  });
+  res.json(teachers);
+}));
+
+app.get("/api/video-reservations", asyncRoute(async (req, res) => {
+  const tenantId = req.tenantId;
+  if (!tenantId) { res.status(403).json({ error: "Select a school before viewing reservations." }); return; }
+  const isTeacher = req.user?.role === "MEMBER" &&
+    Boolean(req.user.patronId) &&
+    Boolean(await prisma.patron.findFirst({ where: { id: req.user!.patronId, type: "TEACHER", active: true, tenantId }, select: { id: true } }));
+  if (!isVideoManager(req) && !isTeacher) { res.status(403).json({ error: "Teacher or library staff access is required." }); return; }
+  const where: Prisma.VideoReservationWhereInput = { tenantId };
+  if (isTeacher) where.teacherId = req.user!.patronId!;
+  if (req.query.ethiopianDate !== undefined) {
+    const date = validVideoDate(req.query.ethiopianDate);
+    if (!date) { res.status(400).json({ error: "Enter a valid Ethiopian date in YYYY-MM-DD format." }); return; }
+    where.ethiopianDate = date;
+  }
+  if (req.query.grade !== undefined && req.query.grade !== "ALL") {
+    const grade = validVideoGrade(req.query.grade);
+    if (!grade) { res.status(400).json({ error: "Grade must be between 1 and 12." }); return; }
+    where.grade = grade;
+  }
+  if (req.query.section !== undefined && req.query.section !== "ALL") {
+    where.sectionId = req.query.section === "WHOLE" ? null : String(req.query.section);
+  }
+  if (req.query.period !== undefined && req.query.period !== "ALL") {
+    const period = Number(req.query.period);
+    if (!Number.isInteger(period) || period < 1 || period > 7) { res.status(400).json({ error: "Period must be between 1 and 7." }); return; }
+    where.period = period;
+  }
+  if (isVideoManager(req) && req.query.teacherId && req.query.teacherId !== "ALL") where.teacherId = String(req.query.teacherId);
+  if (req.query.status && req.query.status !== "ALL") {
+    if (!Object.values(VideoReservationStatus).includes(req.query.status as VideoReservationStatus)) {
+      res.status(400).json({ error: "Invalid video reservation status." }); return;
+    }
+    where.status = req.query.status as VideoReservationStatus;
+  }
+  res.json(await prisma.videoReservation.findMany({
+    where, include: {
+      teacher: { select: { id: true, name: true, memberCode: true } },
+      section: { select: { id: true, name: true } },
+      reviewedBy: { select: { id: true, name: true } },
+    }, orderBy: [{ ethiopianDate: "asc" }, { period: "asc" }, { createdAt: "desc" }],
+  }));
+}));
+
+app.get("/api/video-reservations/availability", asyncRoute(async (req, res) => {
+  const tenantId = req.tenantId;
+  const date = validVideoDate(req.query.ethiopianDate);
+  const grade = validVideoGrade(req.query.grade);
+  if (!tenantId || !date || !grade) {
+    res.status(400).json({ error: "A valid Ethiopian date and grade (1-12) are required." });
+    return;
+  }
+  const isTeacher = req.user?.role === "MEMBER" && Boolean(req.user.patronId) &&
+    Boolean(await prisma.patron.findFirst({ where: { id: req.user!.patronId, type: "TEACHER", active: true, tenantId }, select: { id: true } }));
+  if (!isVideoManager(req) && !isTeacher) { res.status(403).json({ error: "Teacher or library staff access is required." }); return; }
+  const reservations = await prisma.videoReservation.findMany({
+    where: { tenantId, ethiopianDate: date, grade, status: { in: videoActiveStatuses } },
+    select: { period: true, sectionId: true },
+  });
+  res.json(reservations);
+}));
+
+app.post("/api/video-reservations", asyncRoute(async (req, res) => {
+  const tenantId = req.tenantId;
+  if (!tenantId) { res.status(403).json({ error: "Select a school before creating reservations." }); return; }
+  const isManager = isVideoManager(req);
+  const teacherPatron = req.user?.role === "MEMBER" && req.user.patronId
+    ? await prisma.patron.findFirst({ where: { id: req.user.patronId, tenantId, type: "TEACHER", active: true }, select: { id: true } })
+    : null;
+  if (!isManager && !teacherPatron) { res.status(403).json({ error: "Only teachers and library staff can create video reservations." }); return; }
+  const body = videoRequestBody(req.body);
+  if (!body) { res.status(400).json({ error: "A valid reservation request is required." }); return; }
+  const teacherId = isManager ? body.teacherId : teacherPatron?.id;
+  const videoTitle = typeof body.videoTitle === "string" ? body.videoTitle.trim() : "";
+  const grade = validVideoGrade(body.grade);
+  const date = validVideoDate(body.ethiopianDate);
+  const period = Number(body.period);
+  if (!requiredText(teacherId) || !videoTitle || videoTitle.length > 200 || !grade || !date ||
+      !Number.isInteger(period) || period < 1 || period > 7) {
+    res.status(400).json({ error: "Teacher, video title, grade (1-12), Ethiopian date (YYYY-MM-DD), and period (1-7) are required." });
+    return;
+  }
+  const teacher = await prisma.patron.findFirst({ where: { id: teacherId, tenantId, type: "TEACHER", active: true }, select: { id: true } });
+  if (!teacher) { res.status(400).json({ error: "Select an active teacher from this school." }); return; }
+  const section = await activeVideoSection(tenantId, body.sectionId, grade);
+  if (section === undefined) { res.status(400).json({ error: "Select an active section for the selected grade." }); return; }
+  if (body.videoUrl && (typeof body.videoUrl !== "string" || !isSecureFileUrl(body.videoUrl.trim()))) {
+    res.status(400).json({ error: "Video URL must be a valid HTTPS URL." }); return;
+  }
+  const slot = { tenantId, date, grade, period, sectionId: section?.id || null };
+  const created = await prisma.$transaction(async (tx) => {
+    if (await videoSlotIsTaken(tx, slot)) return null;
+    return tx.videoReservation.create({ data: {
+      tenantId, teacherId: teacher.id, videoTitle, videoUrl: optionalText(body.videoUrl) || null, grade,
+      sectionId: section?.id || null, sectionName: section?.name || null, ethiopianDate: date, period,
+      status: VideoReservationStatus.PENDING, notes: optionalText(body.notes),
+    }, include: { teacher: { select: { id: true, name: true, memberCode: true } }, section: { select: { id: true, name: true } } } });
+  });
+  if (!created) { res.status(409).json({ error: "That date, period, grade, and section overlaps an existing pending or approved reservation." }); return; }
+  await audit(req, "CREATE", "VIDEO_RESERVATION", created.id);
+  res.status(201).json(created);
+}));
+
+app.patch("/api/video-reservations/:id/review", asyncRoute(async (req, res) => {
+  if (!isVideoManager(req)) { res.status(403).json({ error: "Library administrator access is required to review reservations." }); return; }
+  const tenantId = req.tenantId!;
+  const body = videoRequestBody(req.body);
+  if (!body) { res.status(400).json({ error: "A valid review request is required." }); return; }
+  const status = body.status;
+  if (status !== VideoReservationStatus.APPROVED && status !== VideoReservationStatus.REJECTED) {
+    res.status(400).json({ error: "Review status must be APPROVED or REJECTED." }); return;
+  }
+  if (status === VideoReservationStatus.REJECTED && typeof body.rejectionReason === "string" && body.rejectionReason.trim().length > 500) {
+    res.status(400).json({ error: "Rejection reason must be 500 characters or fewer." }); return;
+  }
+  const current = await prisma.videoReservation.findFirst({ where: { id: req.params.id, tenantId } });
+  if (!current) { res.status(404).json({ error: "Video reservation not found." }); return; }
+  if (current.status !== VideoReservationStatus.PENDING) { res.status(409).json({ error: "Only pending reservations can be reviewed." }); return; }
+  const updated = await prisma.$transaction(async (tx) => {
+    if (status === VideoReservationStatus.APPROVED && await videoSlotIsTaken(tx, {
+      tenantId, date: current.ethiopianDate, grade: current.grade, period: current.period,
+      sectionId: current.sectionId, excludeId: current.id,
+    })) return null;
+    return tx.videoReservation.update({ where: { id: current.id }, data: {
+      status, rejectionReason: status === VideoReservationStatus.REJECTED ? optionalText(body.rejectionReason) || null : null,
+      reviewedById: req.user!.id, reviewedAt: new Date(),
+    }, include: { teacher: { select: { id: true, name: true, memberCode: true } }, section: { select: { id: true, name: true } }, reviewedBy: { select: { id: true, name: true } } } });
+  });
+  if (!updated) { res.status(409).json({ error: "The slot is now occupied by another pending or approved reservation." }); return; }
+  await audit(req, status === VideoReservationStatus.APPROVED ? "APPROVE" : "REJECT", "VIDEO_RESERVATION", updated.id);
+  res.json(updated);
+}));
+
+app.patch("/api/video-reservations/:id", asyncRoute(async (req, res) => {
+  const tenantId = req.tenantId;
+  if (!tenantId) { res.status(403).json({ error: "Select a school before updating reservations." }); return; }
+  const isManager = isVideoManager(req);
+  const current = await prisma.videoReservation.findFirst({ where: { id: req.params.id, tenantId } });
+  if (!current) { res.status(404).json({ error: "Video reservation not found." }); return; }
+  const isTeacherOwner = req.user?.role === "MEMBER" && req.user.patronId === current.teacherId &&
+    Boolean(await prisma.patron.findFirst({ where: { id: current.teacherId, tenantId, type: "TEACHER", active: true }, select: { id: true } }));
+  if (!isManager && !isTeacherOwner) { res.status(403).json({ error: "You can only update your own teacher reservations." }); return; }
+  const body = videoRequestBody(req.body);
+  if (!body) { res.status(400).json({ error: "A valid reservation update is required." }); return; }
+  const requestedStatus = body.status;
+  const teacherCanCancel = isTeacherOwner && (current.status === VideoReservationStatus.PENDING || current.status === VideoReservationStatus.APPROVED) &&
+    requestedStatus === VideoReservationStatus.CANCELLED;
+  if (isTeacherOwner && !teacherCanCancel && current.status !== VideoReservationStatus.PENDING && current.status !== VideoReservationStatus.APPROVED) {
+    res.status(409).json({ error: "Only pending or approved reservations can be edited or cancelled." }); return;
+  }
+  if (teacherCanCancel) {
+    const cancelled = await prisma.videoReservation.update({ where: { id: current.id }, data: { status: VideoReservationStatus.CANCELLED } });
+    await audit(req, "CANCEL", "VIDEO_RESERVATION", cancelled.id);
+    res.json(cancelled);
+    return;
+  }
+  if (requestedStatus !== undefined && (!isManager ||
+      (requestedStatus !== VideoReservationStatus.CANCELLED && requestedStatus !== VideoReservationStatus.COMPLETED))) {
+    res.status(400).json({ error: "Status must be CANCELLED or COMPLETED. Use the review action to approve or reject." }); return;
+  }
+  const data: Prisma.VideoReservationUpdateInput = {};
+  if ("videoTitle" in body) {
+    if (!requiredText(body.videoTitle) || body.videoTitle.trim().length > 200) { res.status(400).json({ error: "Video title is required and must be 200 characters or fewer." }); return; }
+    data.videoTitle = body.videoTitle.trim();
+  }
+  const grade = "grade" in body ? validVideoGrade(body.grade) : current.grade;
+  const date = "ethiopianDate" in body ? validVideoDate(body.ethiopianDate) : current.ethiopianDate;
+  const period = "period" in body ? Number(body.period) : current.period;
+  if (!grade || !date || !Number.isInteger(period) || period < 1 || period > 7) {
+    res.status(400).json({ error: "Grade, Ethiopian date, or period is invalid." }); return;
+  }
+  if ("grade" in body) data.grade = grade;
+  if ("ethiopianDate" in body) data.ethiopianDate = date;
+  if ("period" in body) data.period = period;
+  if ("videoUrl" in body) {
+    if (body.videoUrl && (typeof body.videoUrl !== "string" || !isSecureFileUrl(body.videoUrl.trim()))) {
+      res.status(400).json({ error: "Video URL must be a valid HTTPS URL." }); return;
+    }
+    data.videoUrl = optionalText(body.videoUrl) || null;
+  }
+  if ("notes" in body) data.notes = optionalText(body.notes) || null;
+  const sectionChanged = "sectionId" in body && body.sectionId !== current.sectionId;
+  if (sectionChanged || grade !== current.grade) {
+    const section = await activeVideoSection(tenantId, "sectionId" in body ? body.sectionId : current.sectionId, grade);
+    if (section === undefined) { res.status(400).json({ error: "Select an active section for the selected grade." }); return; }
+    data.section = section ? { connect: { id: section.id } } : { disconnect: true };
+    data.sectionName = section?.name || null;
+  }
+  if (requestedStatus !== undefined) data.status = requestedStatus as VideoReservationStatus;
+  else if (isTeacherOwner && Object.keys(data).length && current.status === VideoReservationStatus.APPROVED) {
+    data.status = VideoReservationStatus.PENDING;
+    data.reviewedBy = { disconnect: true };
+    data.reviewedAt = null;
+    data.rejectionReason = null;
+  }
+  if (!Object.keys(data).length) { res.status(400).json({ error: "Provide reservation details to update." }); return; }
+  const nextStatus = data.status || current.status;
+  const nextSectionId = sectionChanged || grade !== current.grade
+    ? (await activeVideoSection(tenantId, "sectionId" in body ? body.sectionId : current.sectionId, grade))?.id || null
+    : current.sectionId;
+  const updated = await prisma.$transaction(async (tx) => {
+    if (videoActiveStatuses.includes(nextStatus as typeof videoActiveStatuses[number]) && await videoSlotIsTaken(tx, {
+      tenantId, date, grade, period, sectionId: nextSectionId, excludeId: current.id,
+    })) return null;
+    return tx.videoReservation.update({ where: { id: current.id }, data, include: {
+      teacher: { select: { id: true, name: true, memberCode: true } },
+      section: { select: { id: true, name: true } }, reviewedBy: { select: { id: true, name: true } },
+    } });
+  });
+  if (!updated) { res.status(409).json({ error: "That date, period, grade, and section overlaps an existing pending or approved reservation." }); return; }
+  await audit(req, "UPDATE", "VIDEO_RESERVATION", updated.id);
+  res.json(updated);
+}));
+
+app.delete("/api/video-reservations/:id", asyncRoute(async (req, res) => {
+  if (!isVideoManager(req)) { res.status(403).json({ error: "Only library administrators can delete video reservation history." }); return; }
+  const current = await prisma.videoReservation.findFirst({ where: { id: req.params.id, tenantId: req.tenantId! }, select: { id: true } });
+  if (!current) { res.status(404).json({ error: "Video reservation not found." }); return; }
+  await prisma.videoReservation.delete({ where: { id: current.id } });
+  await audit(req, "DELETE", "VIDEO_RESERVATION", current.id);
   res.status(204).end();
 }));
 

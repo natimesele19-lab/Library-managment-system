@@ -78,6 +78,13 @@ All endpoints below (except health, public settings/catalog, sign-in, and passwo
 | GET | `/api/portal/loans` | Read the signed-in patron's own active loans, accrued fines, and history |
 | GET, POST | `/api/portal/reservations` | Read the patron's reservations or submit a book or exam-sheet reservation request |
 | POST | `/api/portal/reservations/:id/cancel` | Cancel the patron's own active reservation |
+| GET, POST | `/api/grade-sections` | List active grade sections or create one; section edits and removals are administrator-only |
+| PATCH, DELETE | `/api/grade-sections/:id` | Rename, activate/deactivate, or remove an unused grade section (referenced sections are deactivated) |
+| GET | `/api/video-reservations` | Search video-screening reservations; teachers see only their own requests |
+| GET | `/api/video-reservations/teachers` | List active teachers for staff reservation forms |
+| GET | `/api/video-reservations/availability` | Return occupied periods and sections without exposing reservation details |
+| POST, PATCH, DELETE | `/api/video-reservations` | Create, update/cancel, or delete reservations with teacher ownership and staff role checks |
+| PATCH | `/api/video-reservations/:id/review` | Approve or reject a pending reservation (administrator or librarian only) |
 | GET, PUT | `/api/reservations` | Staff reservation queue and status management; fulfilling a reservation atomically creates a loan and decrements book availability |
 | GET, POST | `/api/loans` | Search circulation history and issue multiple books |
 | POST | `/api/loans/items/:id/return` | Return an item and calculate late fees |
@@ -104,7 +111,7 @@ Configure these API-server environment variables in Render to enable SMS deliver
 
 Configure an approved sender ID on the SMS Ethiopia account; it is associated with the API key and is not sent as a separate request field. The send API uses the `KEY` request header and a JSON body containing `msisdn` and `text`. Messages use the normalized international digits format (for example, `251911234567`). If the API key is absent or delivery fails, the app logs safe diagnostics and keeps account creation working; the UI reports that the onboarding SMS was not sent. Do not put these credentials in frontend environment variables.
 
-The additive tenant migration creates a `default` school, assigns existing library records to it, and adds tenant-scoped uniqueness without deleting existing tables or records. The password-authentication migration only adds `User.mustChangePassword` with a `false` default and a reset-challenge table; it does not rewrite existing password hashes. Generate the Prisma client and apply pending migrations before deploying the updated API. For a database whose migration history is already managed by Prisma, run `npm run db:generate` and `npm run db:deploy`. For a fresh local database, `npm run db:push` can synchronize the schema before seeding. If an existing database was created with `db:push` and does not have matching Prisma migration history, do not run `db:deploy` blindly; back up the database and baseline its migration history first. Never use `npm run db:reset` to upgrade or migrate an existing library database.
+The additive tenant migration creates a `default` school, assigns existing library records to it, and adds tenant-scoped uniqueness without deleting existing tables or records. The password-authentication migration only adds `User.mustChangePassword` with a `false` default and a reset-challenge table; it does not rewrite existing password hashes. The video-reservations migration only adds the `GradeSection` and `VideoReservation` tables, indexes, and relations; it does not modify existing users, passwords, patrons, or circulation records. Generate the Prisma client and apply pending migrations before deploying the updated API. For a database whose migration history is already managed by Prisma, run `npx prisma generate` and `npx prisma migrate deploy` (or `npm run db:generate` and `npm run db:deploy`). For a fresh local database, `npm run db:push` can synchronize the schema before seeding. If an existing database was created with `db:push` and does not have matching Prisma migration history, do not run `db:deploy` blindly; back up the database and baseline its migration history first. Never use `npm run db:reset` to upgrade or migrate an existing library database.
 
 ## Notes for production deployment
 

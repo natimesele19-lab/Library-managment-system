@@ -18,6 +18,7 @@ import { CameraScanner } from "./CameraScanner";
 import { BorrowerLookup } from "./BorrowerLookup";
 import { IDCard, type IDCardPatron } from "./IDCard";
 import { ExamSheetsPage } from "./ExamSheetsPage";
+import { VideoReservationsPage } from "./VideoReservationsPage";
 import { PushNotificationControl } from "./PushNotificationControl";
 import { PaginationControls } from "./PaginationControls";
 import { LandingPage } from "./LandingPage";
@@ -26,14 +27,14 @@ import { DatePickerInput, ethiopianDateToGregorian, formatEthiopianDate, gregori
 
 const PdfCanvasViewer = lazy(() => import("./PdfCanvasViewer").then((module) => ({ default: module.PdfCanvasViewer })));
 
-type Page = "dashboard" | "notifications" | "books" | "examSheets" | "students" | "staff" | "idCards" | "circulation" | "teacherBorrowing" | "returns" | "borrowerSummary" | "reservations" | "inventory" | "media" | "reports" | "settings";
-type CrudPage = Exclude<Page, "dashboard" | "notifications" | "idCards" | "circulation" | "teacherBorrowing" | "returns" | "borrowerSummary" | "reservations" | "reports" | "settings">;
+type Page = "dashboard" | "notifications" | "books" | "examSheets" | "students" | "staff" | "idCards" | "circulation" | "teacherBorrowing" | "returns" | "borrowerSummary" | "reservations" | "videoReservations" | "inventory" | "media" | "reports" | "settings";
+type CrudPage = Exclude<Page, "dashboard" | "notifications" | "idCards" | "circulation" | "teacherBorrowing" | "returns" | "borrowerSummary" | "reservations" | "videoReservations" | "reports" | "settings">;
 const isCrudPage = (page: Page): page is CrudPage =>
   page === "books" || page === "examSheets" || page === "students" || page === "staff" || page === "inventory" || page === "media";
 type Row = ApiRecord & { [key: string]: unknown };
 type ViewMode = "grid" | "list";
 type PortalMediaType = "PDF" | "AUDIO" | "VIDEO";
-type PortalTab = "dashboard" | "catalog" | "digitalMedia" | "loans" | "reservations" | "notifications";
+type PortalTab = "dashboard" | "catalog" | "digitalMedia" | "loans" | "reservations" | "videoReservations" | "notifications";
 type MediaPreviewInfo = { title: string; type: string; url: string; youtubeUrl?: string };
 type BorrowerRow = Row & { name: string; memberCode: string; type: "STUDENT" | "TEACHER"; gender?: string; active?: boolean };
 type ActivityAudit = {
@@ -141,6 +142,7 @@ const navItems: { page: Page; icon: typeof LayoutDashboard; label: string; secti
   { page: "returns", icon: RotateCcw, label: "returnBooks", section: "manage" },
   { page: "borrowerSummary", icon: ChartNoAxesCombined, label: "borrowerSummary", section: "manage" },
   { page: "reservations", icon: BookMarked, label: "reservationQueue", section: "manage" },
+  { page: "videoReservations", icon: CalendarDays, label: "videoReservations", section: "manage" },
   { page: "inventory", icon: Package, label: "inventory", section: "manage" },
   { page: "media", icon: FileAudio, label: "media", section: "manage" },
   { page: "reports", icon: ChartNoAxesCombined, label: "reports", section: "main" },
@@ -1307,6 +1309,8 @@ function App() {
       } else if (page === "reservations") {
         const reservations = await api.get<Row[]>("/reservations");
         if (isCurrentLoad()) setRecords(reservations);
+      } else if (page === "videoReservations") {
+        if (isCurrentLoad()) setRecords([]);
       } else if (page === "borrowerSummary") {
         if (isCurrentLoad()) setRecords([]);
       } else {
@@ -1357,7 +1361,7 @@ function App() {
     return () => window.clearInterval(interval);
   }, [page, load]);
 
-  const isDataPage = page !== "dashboard" && page !== "notifications" && page !== "idCards" && page !== "reports" && page !== "settings" && page !== "teacherBorrowing" && page !== "borrowerSummary" && page !== "reservations";
+  const isDataPage = page !== "dashboard" && page !== "notifications" && page !== "idCards" && page !== "reports" && page !== "settings" && page !== "teacherBorrowing" && page !== "borrowerSummary" && page !== "reservations" && page !== "videoReservations";
   const visibleRecords = useMemo(() => {
     if (page === "circulation" || page === "teacherBorrowing") {
       if (!query.trim()) return records;
@@ -2221,12 +2225,13 @@ function App() {
         {page === "reservations" && <ReservationsPage records={visibleRecords as StaffReservation[]} loading={loading} query={query} setQuery={setQuery} busy={busy} libraryName={librarySettings.libraryName} t={t}
           onUpdate={(reservation, status) => void updateReservation(reservation, status)} onDelete={(reservation) => void deleteReservation(reservation)}
           onClearHistory={() => void clearReservationHistory()} />}
+        {page === "videoReservations" && <VideoReservationsPage isAdmin user={currentUser} />}
         {page === "settings" && <SettingsPage fields={customFields} loading={loading} t={t} settings={librarySettings} libraryName={librarySettings.libraryName} busy={busy} onSave={saveLibrarySettings}
           onChangeLanguage={setLanguage} onChangePassword={changePassword} onUploadLogo={uploadLibraryLogo}
           onAdd={() => { setEditingField(null); setForm({}); setModal("field"); }}
           onEdit={(field) => { setEditingField(field); setForm({ label: field.label, labelAm: field.labelAm || "", type: field.type, entity: field.entity || "BOOK", required: String(Boolean(field.required)) }); setModal("field"); }}
           onRemove={removeCustomField} />}
-        {page !== "dashboard" && page !== "notifications" && page !== "idCards" && page !== "reports" && page !== "settings" && page !== "borrowerSummary" && page !== "reservations" && page !== "examSheets" && <DataPage
+        {page !== "dashboard" && page !== "notifications" && page !== "idCards" && page !== "reports" && page !== "settings" && page !== "borrowerSummary" && page !== "reservations" && page !== "videoReservations" && page !== "examSheets" && <DataPage
           page={page} records={visibleRecords} loading={loading} query={query} setQuery={setQuery} statusFilter={statusFilter} setStatusFilter={setStatusFilter}
           libraryName={librarySettings.libraryName} logoUrl={librarySettings.logoUrl}
           mediaCategoryFilter={mediaCategoryFilter} setMediaCategoryFilter={setMediaCategoryFilter}
@@ -2352,17 +2357,18 @@ function SearchableLoanItemSelect({ books, examSheets, selected, onChange, t }: 
   </div>;
 }
 
-const portalTabs: PortalTab[] = ["dashboard", "catalog", "digitalMedia", "loans", "reservations", "notifications"];
-function portalTabFromLocation(): PortalTab {
+const portalTabs: PortalTab[] = ["dashboard", "catalog", "digitalMedia", "loans", "reservations", "videoReservations", "notifications"];
+function portalTabFromLocation(allowVideoReservations: boolean): PortalTab {
   const requestedTab = new URLSearchParams(window.location.search).get("tab");
-  return portalTabs.find((tab) => tab === requestedTab) || "dashboard";
+  const foundTab = portalTabs.find((tab) => tab === requestedTab) || "dashboard";
+  return foundTab === "videoReservations" && !allowVideoReservations ? "dashboard" : foundTab;
 }
 
 function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme, onSignOut }: {
   user: Account; libraryName: string; logoUrl: string; darkMode: boolean; onToggleTheme: () => void; onSignOut: () => void;
 }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<PortalTab>(portalTabFromLocation);
+  const [tab, setTab] = useState<PortalTab>(() => portalTabFromLocation(user.patronType === "TEACHER"));
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -2665,7 +2671,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   }
 
   useEffect(() => {
-    const syncTab = () => setTab(portalTabFromLocation());
+    const syncTab = () => setTab(portalTabFromLocation(user.patronType === "TEACHER"));
     window.addEventListener("popstate", syncTab);
     return () => window.removeEventListener("popstate", syncTab);
   }, []);
@@ -2786,6 +2792,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     { id: "digitalMedia", label: t("digitalMedia"), icon: FileText },
     { id: "loans", label: t("myLoans"), icon: ArrowUpFromLine },
     { id: "reservations", label: t("myReservations"), icon: BookMarked },
+    ...(user.patronType === "TEACHER" ? [{ id: "videoReservations" as const, label: t("videoReservations"), icon: CalendarDays }] : []),
     { id: "notifications", label: t("notifications"), icon: Bell },
   ] as const;
   const userInitials = user.name.trim().split(/\s+/).slice(0, 2).map((part) => part[0] || "").join("").toUpperCase();
@@ -2994,6 +3001,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
           <PortalLoanTable loans={activeLoans} loading={loading.loans} emptyLabel={t("noActiveLoans")} t={t} language={i18n.language} />
           <PortalLoanTable loans={loanHistory} loading={loading.loans} emptyLabel={t("noLoanHistory")} history t={t} language={i18n.language} />
         </div>}
+        {tab === "videoReservations" && user.patronType === "TEACHER" && <VideoReservationsPage isAdmin={false} user={user} />}
         {tab === "reservations" && <section className="panel">
           <div className="panel-head"><div><div className="panel-title">{t("myReservations")}</div><div className="panel-subtitle">{t("reservationHelp")}</div></div></div>
           {loading.reservations ? <div className="loading-state">{t("loading")}</div> : reservations.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>{t("id")}</th><th>{t("title")}</th><th>{t("author")}</th><th>{t("date")}</th><th>{t("status")}</th><th>{t("actions")}</th></tr></thead><tbody>
@@ -3339,7 +3347,7 @@ function IDCardsPage({ records, loading, query, setQuery, libraryName, logoUrl, 
 }
 
 function DataPage({ page, records, loading, query, setQuery, statusFilter, setStatusFilter, mediaCategoryFilter, setMediaCategoryFilter, onCreate, onEdit, onDelete, onReturn, onCollectFine, onPortalAccount, onScanReturn, onExport, onImport, onUpload, onPreview, onAddYoutubeVideo, selectedIds, onToggleSelected, onDeleteSelected, onReturnSelected, onDeleteBorrowing, onEditBorrowing, onClearHistory, onLookupError, busy, libraryName, logoUrl, t }: {
-  page: Exclude<Page, "dashboard" | "notifications" | "idCards" | "borrowerSummary" | "reports" | "settings" | "reservations">; records: Row[]; loading: boolean; query: string; setQuery: (value: string) => void;
+  page: Exclude<Page, "dashboard" | "notifications" | "idCards" | "borrowerSummary" | "reports" | "settings" | "reservations" | "videoReservations">; records: Row[]; loading: boolean; query: string; setQuery: (value: string) => void;
   statusFilter: string; setStatusFilter: (value: string) => void; mediaCategoryFilter: string; setMediaCategoryFilter: (value: string) => void;
   libraryName: string;
   logoUrl: string;

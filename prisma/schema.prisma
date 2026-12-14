@@ -40,6 +40,14 @@ enum ReservationStatus {
   CANCELLED
 }
 
+enum VideoReservationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  COMPLETED
+  CANCELLED
+}
+
 model User {
   id                String             @id @default(cuid())
   tenantId          String?            @default("default")
@@ -59,6 +67,7 @@ model User {
   patronId          String?            @unique
   patron            Patron?            @relation(fields: [patronId], references: [id], onDelete: Cascade)
   passwordReset     PasswordResetChallenge?
+  reviewedVideoReservations VideoReservation[] @relation("VideoReservationReviewer")
 
   @@unique([tenantId, email])
   @@index([role, active])
@@ -148,6 +157,7 @@ model Patron {
   loans        Loan[]
   account      User?
   reservations BookReservation[]
+  videoReservations VideoReservation[]
 
   @@unique([tenantId, memberCode])
   @@unique([tenantId, email])
@@ -385,6 +395,8 @@ model Tenant {
   loans             Loan[]
   loanItems         LoanItem[]
   reservations      BookReservation[]
+  gradeSections     GradeSection[]
+  videoReservations VideoReservation[]
   inventory         InventoryAsset[]
   media             MediaAsset[]
   finePayments      FinePayment[]
@@ -394,6 +406,50 @@ model Tenant {
   customFields      CustomField[]
   auditLogs         AuditLog[]
   pushSubscriptions PushSubscription[]
+}
+
+model GradeSection {
+  id            String             @id @default(cuid())
+  tenantId      String             @default("default")
+  tenant        Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  grade         Int
+  name          String
+  isActive      Boolean            @default(true)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  reservations  VideoReservation[]
+
+  @@unique([tenantId, grade, name])
+  @@index([tenantId, grade, isActive])
+}
+
+model VideoReservation {
+  id               String                 @id @default(cuid())
+  tenantId         String                 @default("default")
+  tenant           Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  teacherId        String
+  teacher          Patron                 @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  videoTitle       String
+  videoUrl         String?
+  grade            Int
+  sectionId        String?
+  section          GradeSection?          @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+  sectionName      String?
+  ethiopianDate    String
+  period           Int
+  status           VideoReservationStatus @default(PENDING)
+  rejectionReason  String?
+  reviewedById     String?
+  reviewedBy       User?                  @relation("VideoReservationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt       DateTime?
+  notes            String?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  @@index([tenantId, ethiopianDate, grade, period, status], map: "VideoReservation_slot_status_idx")
+  @@index([tenantId, teacherId, createdAt])
+  @@index([tenantId, status])
+  @@index([sectionId])
 }
 
 model PushSubscription {

@@ -11,7 +11,7 @@ const adapter = new PrismaPg({ connectionString });
 const basePrisma = new PrismaClient({ adapter });
 
 const tenantModels = new Set([
-  "User", "Book", "ExamSheet", "Patron", "Loan", "LoanItem", "BookReservation",
+  "User", "Book", "ExamSheet", "Patron", "Loan", "LoanItem", "BookReservation", "GradeSection", "VideoReservation",
   "InventoryAsset", "MediaAsset", "FinePayment", "OverdueReminder", "OverduePushNotification", "LibrarySetting",
   "CustomField", "AuditLog",
 ]);

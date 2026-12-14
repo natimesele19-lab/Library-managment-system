@@ -9,8 +9,13 @@ const AMHARIC_MONTHS = [
   "መስከረም", "ጥቅምት", "ኅዳር", "ታኅሣሥ", "ጥር", "የካቲት",
   "መጋቢት", "ሚያዝያ", "ግንቦት", "ሰኔ", "ሐምሌ", "ነሐሴ", "ጳጉሜ",
 ];
+const OROMO_MONTHS = [
+  "Fulbaana", "Onkololeessa", "Sadaasa", "Muddee", "Amajjii", "Guraandhala",
+  "Bitootessa", "Eebla", "Caamsa", "Waxabajjii", "Adooleessa", "Hagayya", "Qaammee",
+];
 const ENGLISH_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const AMHARIC_WEEKDAYS = ["እሑድ", "ሰኞ", "ማክሰኞ", "ረቡዕ", "ሐሙስ", "ዓርብ", "ቅዳሜ"];
+const OROMO_WEEKDAYS = ["Dilbata", "Wiixata", "Qibxata", "Roobii", "Kamiisa", "Jimaata", "Sanbata"];
 const ETHIOPIAN_ANCHOR = Date.UTC(2026, 8, 11) / 86_400_000;
 const ETHIOPIAN_ANCHOR_YEAR = 2019;
 
@@ -63,7 +68,7 @@ export function formatEthiopianDate(value: string, language: string): string {
   const ethiopianDate = gregorianDateToEthiopian(value);
   if (!ethiopianDate) return "—";
   const [, year, month, day] = /^(\d+)-(\d+)-(\d+)$/.exec(ethiopianDate)!;
-  const months = language === "am" ? AMHARIC_MONTHS : ENGLISH_MONTHS;
+  const months = language === "am" ? AMHARIC_MONTHS : language === "om" ? OROMO_MONTHS : ENGLISH_MONTHS;
   return `${months[Number(month) - 1]} ${Number(day)}, ${Number(year)}`;
 }
 
@@ -89,8 +94,9 @@ export function DatePickerInput({ label, name, value, onChange, language, requir
   const [visibleYear, setVisibleYear] = useState(parsedYear ?? Number(todayEthiopianDate().slice(0, 4)));
   const [visibleMonth, setVisibleMonth] = useState(parsedMonth ?? Number(todayEthiopianDate().slice(5, 7)));
   const isAmharic = language === "am";
-  const months = isAmharic ? AMHARIC_MONTHS : ENGLISH_MONTHS;
-  const weekdays = isAmharic ? AMHARIC_WEEKDAYS : ENGLISH_WEEKDAYS;
+  const isOromo = language === "om";
+  const months = isAmharic ? AMHARIC_MONTHS : isOromo ? OROMO_MONTHS : ENGLISH_MONTHS;
+  const weekdays = isAmharic ? AMHARIC_WEEKDAYS : isOromo ? OROMO_WEEKDAYS : ENGLISH_WEEKDAYS;
   const firstDay = ethiopianDateToGregorian(`${visibleYear}-${visibleMonth}-01`);
   const firstWeekday = firstDay ? new Date(`${firstDay}T00:00:00Z`).getUTCDay() : 0;
   const monthLength = daysInEthiopianMonth(visibleYear, visibleMonth);
@@ -141,13 +147,13 @@ export function DatePickerInput({ label, name, value, onChange, language, requir
     </div>
     {isOpen && <div className="ethiopian-date-picker" role="dialog" aria-label={label}>
       <div className="ethiopian-date-picker-head">
-        <button type="button" className="row-action" aria-label={isAmharic ? "ያለፈው ወር" : "Previous month"} onClick={() => moveMonth(-1)}><ChevronLeft size={15} /></button>
-        <select aria-label={isAmharic ? "ወር" : "Month"} value={visibleMonth} onChange={(event) => setVisibleMonth(Number(event.target.value))}>
+        <button type="button" className="row-action" aria-label={isAmharic ? "ያለፈው ወር" : isOromo ? "Ji'a duraa" : "Previous month"} onClick={() => moveMonth(-1)}><ChevronLeft size={15} /></button>
+        <select aria-label={isAmharic ? "ወር" : isOromo ? "Ji'a" : "Month"} value={visibleMonth} onChange={(event) => setVisibleMonth(Number(event.target.value))}>
           {months.map((month, index) => <option key={month} value={index + 1}>{month}</option>)}
         </select>
-        <input aria-label={isAmharic ? "ዓመት" : "Year"} type="number" min={1} value={visibleYear} onChange={(event) => setVisibleYear(Math.max(1, Number(event.target.value) || 1))} />
-        <button type="button" className="row-action" aria-label={isAmharic ? "ቀጣይ ወር" : "Next month"} onClick={() => moveMonth(1)}><ChevronRight size={15} /></button>
-        <button type="button" className="row-action" aria-label={isAmharic ? "ዝጋ" : "Close"} onClick={() => setIsOpen(false)}><X size={14} /></button>
+        <input aria-label={isAmharic ? "ዓመት" : isOromo ? "Bara" : "Year"} type="number" min={1} value={visibleYear} onChange={(event) => setVisibleYear(Math.max(1, Number(event.target.value) || 1))} />
+        <button type="button" className="row-action" aria-label={isAmharic ? "ቀጣይ ወር" : isOromo ? "Ji'a itti aanu" : "Next month"} onClick={() => moveMonth(1)}><ChevronRight size={15} /></button>
+        <button type="button" className="row-action" aria-label={isAmharic ? "ዝጋ" : isOromo ? "Cufi" : "Close"} onClick={() => setIsOpen(false)}><X size={14} /></button>
       </div>
       <div className="ethiopian-date-grid">
         {weekdays.map((weekday) => <span className="ethiopian-date-weekday" key={weekday}>{weekday}</span>)}

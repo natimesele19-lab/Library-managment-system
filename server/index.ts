@@ -1488,7 +1488,7 @@ async function activeVideoSection(tenantId: string, sectionId: unknown, grade: n
 type VideoReservationTransaction = Pick<typeof prisma, "$queryRaw" | "videoReservation">;
 async function lockVideoSlot(tx: VideoReservationTransaction, tenantId: string, date: string, grade: number, period: number) {
   const lockKey = `${date}:${grade}:${period}`;
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${lockKey}))`;
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${lockKey})) IS NULL`;
 }
 async function videoSlotIsTaken(
   tx: VideoReservationTransaction,

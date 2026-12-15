@@ -620,7 +620,7 @@ app.use("/api", authenticate, (req: AuthRequest, res: Response, next: NextFuncti
   runWithTenant(req.tenantId ?? null, () => {
     if (req.user?.role !== "MEMBER") { next(); return; }
     const memberRead = req.method === "GET" && (
-      ["/books", "/books/categories", "/exam-sheets", "/auth/me", "/portal/me", "/portal/loans", "/portal/reservations", "/media", "/push/vapid-public-key", "/grade-sections", "/video-reservations", "/video-reservations/availability"].includes(req.path) ||
+      ["/books", "/books/categories", "/exam-sheets", "/auth/me", "/portal/me", "/portal/loans", "/portal/reservations", "/portal/video-reservation-notifications", "/media", "/push/vapid-public-key", "/grade-sections", "/video-reservations", "/video-reservations/availability"].includes(req.path) ||
       /^\/(books|exam-sheets)\/[^/]+\/file$/.test(req.path) ||
       /^\/media\/[^/]+\/file$/.test(req.path)
     );
@@ -1601,7 +1601,6 @@ app.get("/api/video-reservations", asyncRoute(async (req, res) => {
     Boolean(await prisma.patron.findFirst({ where: { id: req.user!.patronId, type: "TEACHER", active: true, tenantId }, select: { id: true } }));
   if (!isVideoManager(req) && !isTeacher) { res.status(403).json({ error: "Teacher or library staff access is required." }); return; }
   const where: Prisma.VideoReservationWhereInput = { tenantId };
-  if (isTeacher) where.teacherId = req.user!.patronId!;
   if (req.query.ethiopianDate !== undefined) {
     const date = validVideoDate(req.query.ethiopianDate);
     if (!date) { res.status(400).json({ error: "Enter a valid Ethiopian date in YYYY-MM-DD format." }); return; }
@@ -1691,7 +1690,9 @@ app.post("/api/video-reservations", asyncRoute(async (req, res) => {
     }, include: { teacher: { select: { id: true, name: true, memberCode: true } }, section: { select: { id: true, name: true } } } });
   });
   if (!created) { res.status(409).json({ error: "That date, period, grade, and section overlaps an existing pending or approved reservation." }); return; }
-  await audit(req, "CREATE", "VIDEO_RESERVATION", created.id);
+  const details = videoReservationNotificationDetails(created, VideoReservationStatus.PENDING);
+  await audit(req, "CREATE", "VIDEO_RESERVATION", created.id, details);
+  dispatchVideoReservationNotification(tenantId, created.teacherId, created.videoTitle, details);
   res.status(201).json(created);
 }));
 
@@ -1721,7 +1722,9 @@ app.patch("/api/video-reservations/:id/review", asyncRoute(async (req, res) => {
     }, include: { teacher: { select: { id: true, name: true, memberCode: true } }, section: { select: { id: true, name: true } }, reviewedBy: { select: { id: true, name: true } } } });
   });
   if (!updated) { res.status(409).json({ error: "The slot is now occupied by another pending or approved reservation." }); return; }
-  await audit(req, status === VideoReservationStatus.APPROVED ? "APPROVE" : "REJECT", "VIDEO_RESERVATION", updated.id);
+  const details = videoReservationNotificationDetails(updated, status, optionalText(body.rejectionReason));
+  await audit(req, status === VideoReservationStatus.APPROVED ? "APPROVE" : "REJECT", "VIDEO_RESERVATION", updated.id, details);
+  dispatchVideoReservationNotification(tenantId, updated.teacherId, updated.videoTitle, details);
   res.json(updated);
 }));
 
@@ -1744,7 +1747,9 @@ app.patch("/api/video-reservations/:id", asyncRoute(async (req, res) => {
   }
   if (teacherCanCancel) {
     const cancelled = await prisma.videoReservation.update({ where: { id: current.id }, data: { status: VideoReservationStatus.CANCELLED } });
-    await audit(req, "CANCEL", "VIDEO_RESERVATION", cancelled.id);
+    const details = videoReservationNotificationDetails(current, VideoReservationStatus.CANCELLED);
+    await audit(req, "CANCEL", "VIDEO_RESERVATION", cancelled.id, details);
+    dispatchVideoReservationNotification(tenantId, current.teacherId, current.videoTitle, details);
     res.json(cancelled);
     return;
   }
@@ -1802,7 +1807,13 @@ app.patch("/api/video-reservations/:id", asyncRoute(async (req, res) => {
     } });
   });
   if (!updated) { res.status(409).json({ error: "That date, period, grade, and section overlaps an existing pending or approved reservation." }); return; }
-  await audit(req, "UPDATE", "VIDEO_RESERVATION", updated.id);
+  const statusChanged = updated.status !== current.status;
+  const eventDetails = videoReservationNotificationDetails(updated, updated.status);
+  await audit(req, statusChanged
+    ? updated.status === VideoReservationStatus.CANCELLED ? "CANCEL"
+      : updated.status === VideoReservationStatus.COMPLETED ? "COMPLETE" : "RESUBMIT"
+    : "UPDATE", "VIDEO_RESERVATION", updated.id, statusChanged ? eventDetails : undefined);
+  if (statusChanged) dispatchVideoReservationNotification(tenantId, updated.teacherId, updated.videoTitle, eventDetails);
   res.json(updated);
 }));
 
@@ -2238,6 +2249,36 @@ app.get("/api/portal/reservations", asyncRoute(async (req, res) => {
     take: 200,
   });
   res.json(reservations);
+}));
+
+app.get("/api/portal/video-reservation-notifications", asyncRoute(async (req, res) => {
+  const tenantId = req.tenantId;
+  const patronId = req.user?.patronId;
+  if (!tenantId || req.user?.role !== "MEMBER" || !patronId ||
+      !await prisma.patron.findFirst({ where: { id: patronId, tenantId, type: "TEACHER", active: true }, select: { id: true } })) {
+    res.status(403).json({ error: "An active teacher account is required to view reservation notifications." });
+    return;
+  }
+  const reservations = await prisma.videoReservation.findMany({
+    where: { tenantId, teacherId: patronId },
+    select: { id: true },
+  });
+  if (!reservations.length) { res.json([]); return; }
+  const notifications = await prisma.auditLog.findMany({
+    where: {
+      tenantId,
+      entity: "VIDEO_RESERVATION",
+      entityId: { in: reservations.map(({ id }) => id) },
+      action: { in: ["CREATE", "APPROVE", "REJECT", "CANCEL", "COMPLETE", "RESUBMIT"] },
+    },
+    select: {
+      id: true, action: true, entity: true, entityId: true, details: true, createdAt: true,
+      user: { select: { name: true } },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  });
+  res.json(notifications);
 }));
 
 app.post("/api/portal/reservations", asyncRoute(async (req, res) => {
@@ -2921,7 +2962,7 @@ app.get("/api/audit-logs", requireAdmin, asyncRoute(async (_req, res) => {
 
 app.get("/api/notifications", requireStaff, asyncRoute(async (_req, res) => {
   const notifications = await prisma.auditLog.findMany({
-    where: { entity: { in: ["BOOK", "EXAM_SHEET", "LOAN", "LOAN_ITEM", "BOOK_RESERVATION", "MEDIA", "INVENTORY"] } },
+    where: { entity: { in: ["BOOK", "EXAM_SHEET", "LOAN", "LOAN_ITEM", "BOOK_RESERVATION", "VIDEO_RESERVATION", "MEDIA", "INVENTORY"] } },
     select: {
       id: true, action: true, entity: true, entityId: true, details: true, createdAt: true,
       user: { select: { name: true } },
@@ -2937,6 +2978,67 @@ async function audit(req: AuthRequest, action: string, entity: string, entityId?
     userId: req.user?.id, action, entity, entityId, details: details ? JSON.stringify(details) : undefined,
     ipAddress: req.ip,
   } });
+}
+
+function videoReservationNotificationDetails(
+  reservation: {
+    teacherId: string; videoTitle: string; grade: number; sectionName?: string | null;
+    ethiopianDate: string; period: number;
+  },
+  status: VideoReservationStatus,
+  rejectionReason?: string,
+): Record<string, unknown> {
+  return {
+    teacherId: reservation.teacherId,
+    videoTitle: reservation.videoTitle,
+    grade: reservation.grade,
+    sectionName: reservation.sectionName || null,
+    ethiopianDate: reservation.ethiopianDate,
+    period: reservation.period,
+    status,
+    ...(status === VideoReservationStatus.REJECTED && rejectionReason ? { rejectionReason } : {}),
+  };
+}
+
+function dispatchVideoReservationNotification(
+  schoolId: string,
+  teacherId: string,
+  videoTitle: string,
+  details: Record<string, unknown>,
+): void {
+  void (async () => {
+    try {
+      const [teacher, teacherUser] = await Promise.all([
+        prisma.patron.findFirst({ where: { id: teacherId, tenantId: schoolId }, select: { name: true } }),
+        prisma.user.findFirst({ where: { tenantId: schoolId, patronId: teacherId, active: true }, select: { id: true } }),
+      ]);
+      const status = String(details.status || "PENDING");
+      const eventLabel: Record<string, string> = {
+        PENDING: "submitted for approval",
+        APPROVED: "approved",
+        REJECTED: "rejected",
+        CANCELLED: "cancelled",
+        COMPLETED: "marked completed",
+      };
+      const slot = `Grade ${details.grade}, ${details.ethiopianDate}, period ${details.period}`;
+      const reason = typeof details.rejectionReason === "string" ? ` Reason: ${details.rejectionReason}` : "";
+      const body = `${videoTitle} (${slot}) was ${eventLabel[status] || "updated"}.${reason}`;
+      await Promise.all([
+        sendSchoolPush(schoolId, { role: { in: ["ADMIN", "LIBRARIAN"] } }, {
+          title: `Video reservation ${status.toLowerCase()}${teacher?.name ? ` · ${teacher.name}` : ""}`,
+          body,
+          url: "/",
+        }),
+        teacherUser ? sendSchoolPush(schoolId, { userId: teacherUser.id }, {
+          title: `Video reservation ${status.toLowerCase()}`,
+          body,
+          url: "/?tab=videoReservations",
+        }) : Promise.resolve(),
+      ]);
+    } catch (error) {
+      console.error("Unable to deliver video reservation notification.", { schoolId, error });
+    }
+  })();
 }
 
 function requiredText(value: unknown): value is string {

@@ -117,7 +117,7 @@ export function DatePickerInput({ label, name, value, onChange, language, requir
     }
   }
 
-  return <div className="field ethiopian-date-field">
+  return <div className={`field ethiopian-date-field${isOpen ? " is-open" : ""}`}>
     <label htmlFor={`field-${name}`}>{label}</label>
     <div className="ethiopian-date-control">
       <input

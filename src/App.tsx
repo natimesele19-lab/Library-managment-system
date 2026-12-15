@@ -383,29 +383,39 @@ function NotificationsPage({ records, stats, loading, online, clearedIds, onClea
     const entity = record.entity.toUpperCase();
     const action = record.action.toUpperCase();
     const category = entity === "LOAN" || entity === "LOAN_ITEM" ? details.borrowerType === "TEACHER" ? "teacherBorrowing" : "borrowing"
-      : entity === "BOOK_RESERVATION" ? "reservations"
+      : entity === "BOOK_RESERVATION" || entity === "VIDEO_RESERVATION" ? "reservations"
         : ["BOOK", "EXAM_SHEET", "MEDIA", "INVENTORY"].includes(entity) ? "collection" : "system";
-    const actionKey = action === "CREATE" || action === "UPLOAD" ? "notificationCreated"
+    const reservationStatus = typeof details.status === "string" ? details.status : "";
+    const actionKey = entity === "VIDEO_RESERVATION" && ["PENDING", "APPROVED", "REJECTED", "CANCELLED", "COMPLETED"].includes(reservationStatus)
+      ? `videoStatus${reservationStatus}`
+      : action === "CREATE" || action === "UPLOAD" ? "notificationCreated"
       : action === "UPDATE" ? "notificationUpdated"
         : action === "DELETE" ? "notificationDeleted"
           : action === "RETURN" || action === "SCAN_RETURN" ? "notificationReturned"
             : action === "FULFILL_BOOK_RESERVATION" ? "notificationReservationFulfilled"
               : action === "FINE_PAYMENT" ? "notificationFinePaid" : "notificationActivity";
-    const entityKey = entity === "BOOK" ? "books"
+    const entityKey = entity === "VIDEO_RESERVATION" ? "videoReservations"
+      : entity === "BOOK" ? "books"
       : entity === "EXAM_SHEET" ? "examSheet"
         : entity === "BOOK_RESERVATION" ? "reservationQueue"
           : entity === "LOAN" || entity === "LOAN_ITEM" ? "borrowBooks"
             : entity === "MEDIA" ? "media" : entity === "INVENTORY" ? "inventory" : "system";
     const target: Page = category === "borrowing" || category === "teacherBorrowing"
       ? category === "teacherBorrowing" ? "teacherBorrowing" : "circulation"
-      : category === "reservations" ? "reservations"
+      : entity === "VIDEO_RESERVATION" ? "videoReservations"
+        : category === "reservations" ? "reservations"
         : entity === "EXAM_SHEET" ? "examSheets" : entity === "MEDIA" ? "media"
           : entity === "INVENTORY" ? "inventory" : entity === "BOOK" ? "books" : "dashboard";
     return {
       id: record.id,
       category,
       title: `${t(actionKey)} · ${t(entityKey)}`,
-      description: `${record.user?.name || t("system")} · ${new Date(record.createdAt).toLocaleString(i18n.language)}`,
+      description: entity === "VIDEO_RESERVATION"
+        ? [typeof details.videoTitle === "string" ? details.videoTitle : "", typeof details.grade === "number" ? `${t("grade")}: ${details.grade}` : "",
+          typeof details.ethiopianDate === "string" ? `${t("ethiopianDateLabel")}: ${details.ethiopianDate}` : "",
+          typeof details.period === "number" ? `${t("videoPeriod")}: ${details.period}` : "",
+          typeof details.rejectionReason === "string" ? details.rejectionReason : ""].filter(Boolean).join(" · ")
+        : `${record.user?.name || t("system")} · ${new Date(record.createdAt).toLocaleString(i18n.language)}`,
       icon: category === "borrowing" || category === "teacherBorrowing" ? BookOpen : category === "reservations" ? BookMarked : category === "system" ? CircleAlert : Activity,
       target,
       searchText: `${record.action} ${record.entity} ${record.user?.name || ""}`.toLowerCase(),
@@ -2414,6 +2424,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   const [examSheets, setExamSheets] = useState<Row[]>([]);
   const [loans, setLoans] = useState<Row[]>([]);
   const [reservations, setReservations] = useState<PortalReservation[]>([]);
+  const [videoReservationNotifications, setVideoReservationNotifications] = useState<ActivityAudit[]>([]);
   const [media, setMedia] = useState<Row[]>([]);
   const [query, setQuery] = useState("");
   const [bookCategories, setBookCategories] = useState<string[]>([]);
@@ -2526,25 +2537,32 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
           .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline")); })
           .finally(() => { if (!cancelled) setLoading((state) => ({ ...state, reservations: false })); }),
       ];
+      if (user.patronType === "TEACHER") {
+        loaders.push(api.get<ActivityAudit[]>("/portal/video-reservation-notifications")
+          .then((result) => { if (!cancelled) setVideoReservationNotifications(result); })
+          .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline")); }));
+      }
       await Promise.all(loaders);
     };
     void loadPortalData();
     return () => { cancelled = true; };
-  }, [t]);
+  }, [t, user.patronType]);
 
   useEffect(() => {
     if (tab !== "notifications") return;
     let cancelled = false;
     const refreshNotifications = async () => {
       try {
-        const [loanResults, bookResults, examSheetResults, mediaResults] = await Promise.all([
+        const [loanResults, bookResults, examSheetResults, mediaResults, videoNotifications] = await Promise.all([
           api.get<Row[]>("/portal/loans"), api.get<Row[]>("/books"), api.get<Row[]>("/exam-sheets"), api.get<Row[]>("/media"),
+          user.patronType === "TEACHER" ? api.get<ActivityAudit[]>("/portal/video-reservation-notifications") : Promise.resolve([]),
         ]);
         if (cancelled) return;
         setLoans(loanResults);
         setBooks(bookResults);
         setExamSheets(examSheetResults);
         setMedia(mediaResults);
+        setVideoReservationNotifications(videoNotifications);
       } catch (cause) {
         if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline"));
       }
@@ -2552,7 +2570,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     void refreshNotifications();
     const interval = window.setInterval(() => { void refreshNotifications(); }, 60_000);
     return () => { cancelled = true; window.clearInterval(interval); };
-  }, [tab, t]);
+  }, [tab, t, user.patronType]);
 
   useEffect(() => () => { if (preview?.type !== "PDF" && preview?.url.startsWith("blob:")) URL.revokeObjectURL(preview.url); }, [preview]);
 
@@ -2607,6 +2625,29 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     kind: "alert",
   }));
   const portalNotifications = [
+    ...videoReservationNotifications.map((record) => {
+      let details: Record<string, unknown> = {};
+      try {
+        details = JSON.parse(record.details || "{}") as Record<string, unknown>;
+      } catch {
+        details = {};
+      }
+      const status = typeof details.status === "string" ? details.status : "";
+      const validStatus = ["PENDING", "APPROVED", "REJECTED", "COMPLETED", "CANCELLED"].includes(status);
+      const description = [
+        typeof details.videoTitle === "string" ? details.videoTitle : "",
+        typeof details.grade === "number" ? `${t("grade")}: ${details.grade}` : "",
+        typeof details.ethiopianDate === "string" ? `${t("ethiopianDateLabel")}: ${details.ethiopianDate}` : "",
+        typeof details.period === "number" ? `${t("videoPeriod")}: ${details.period}` : "",
+        typeof details.rejectionReason === "string" ? details.rejectionReason : "",
+      ].filter(Boolean).join(" · ");
+      return {
+        id: `video-reservation-${record.id}`,
+        title: `${t("videoReservations")} · ${validStatus ? t(`videoStatus${status}`) : t("notificationActivity")}`,
+        description,
+        kind: status === "REJECTED" ? "alert" : "resource",
+      };
+    }),
     ...overdueNotifications,
     ...activeLoans.filter((loan) => loan.status !== "OVERDUE").flatMap((loan) => {
       const dueDate = new Date(toText(loan.dueDate));
@@ -2889,11 +2930,11 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         </div>
       </header>
       <main className="portal-content">
-      <div className="page-heading"><div><div className="eyebrow">{t(user.patronType === "TEACHER" ? "teacherPortal" : "studentPortal")}</div><h1 className="page-title welcome-greeting-title">{t("welcomeMember")}, {user.name}</h1><p className="page-description">{t("portalDescription")}</p></div></div>
       {error && <div className="notice" role="alert">{error}<button className="row-action" style={{ float: "right" }} onClick={() => setError("")}><X size={13} /></button></div>}
       {success && <div className="notice notice-success" role="status">{success}<button className="row-action" style={{ float: "right" }} onClick={() => setSuccess("")}><X size={13} /></button></div>}
       <div key={tab} className="page-transition">
         {tab === "dashboard" && <>
+          <div className="page-heading"><div><div className="eyebrow">{t(user.patronType === "TEACHER" ? "teacherPortal" : "studentPortal")}</div><h1 className="page-title welcome-greeting-title">{t("welcomeMember")}, {user.name}</h1><p className="page-description">{t("portalDescription")}</p></div></div>
           <div className="portal-stats-grid">
             <section className="panel portal-stat"><div className="stat-label">{t("activeLoans")}</div><strong>{loading.loans ? "…" : activeLoans.length}</strong></section>
             <section className="panel portal-stat"><div className="stat-label">{t("overdueBooks")}</div><strong>{loading.loans ? "…" : activeLoans.filter((loan) => loan.status === "OVERDUE").length}</strong></section>

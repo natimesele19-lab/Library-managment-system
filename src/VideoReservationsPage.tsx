@@ -367,7 +367,8 @@ export function VideoReservationsPage({ isAdmin, user }: {
         <table className="data-table video-reservation-table"><thead><tr>
           <th>{t("videoTeacher")}</th><th>{t("videoTitle")}</th><th>{t("grade")}</th><th>{t("videoSection")}</th><th>{t("ethiopianDateLabel")}</th><th>{t("videoPeriod")}</th><th>{t("status")}</th><th>{t("reviewDetails")}</th><th>{t("actions")}</th>
         </tr></thead><tbody>{reservations.map((reservation) => {
-          const canEdit = isAdmin || reservation.status === "PENDING" || reservation.status === "APPROVED";
+          const canManageReservation = isAdmin || reservation.teacherId === user.patronId;
+          const canEdit = canManageReservation && (isAdmin || reservation.status === "PENDING" || reservation.status === "APPROVED");
           return <tr key={reservation.id}>
             <td>{reservation.teacher.name}</td>
             <td><strong>{reservation.videoTitle}</strong>{reservation.videoUrl && <a className="video-reservation-link" href={reservation.videoUrl} target="_blank" rel="noreferrer">{t("openVideo")}</a>}</td>
@@ -381,7 +382,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
                 <button type="button" className="button button-danger" disabled={busy} onClick={() => void review(reservation, "REJECTED")}><X size={12} />{t("videoReject")}</button>
               </>}
               {canEdit && <button type="button" className="button" disabled={busy} onClick={() => startEdit(reservation)}><Pencil size={12} />{t("edit")}</button>}
-              {(isAdmin || reservation.status === "PENDING" || reservation.status === "APPROVED") && reservation.status !== "CANCELLED" && reservation.status !== "COMPLETED" &&
+              {canManageReservation && (isAdmin || reservation.status === "PENDING" || reservation.status === "APPROVED") && reservation.status !== "CANCELLED" && reservation.status !== "COMPLETED" &&
                 <button type="button" className="button" disabled={busy} onClick={() => void changeStatus(reservation, "CANCELLED")}>{t("cancel")}</button>}
               {isAdmin && reservation.status === "APPROVED" && <button type="button" className="button" disabled={busy} onClick={() => void changeStatus(reservation, "COMPLETED")}>{t("markCompleted")}</button>}
               {isAdmin && <button type="button" className="button button-danger" disabled={busy} aria-label={t("delete")} onClick={() => void remove(reservation)}><Trash2 size={12} /></button>}

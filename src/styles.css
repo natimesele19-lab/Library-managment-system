@@ -308,6 +308,7 @@ button { cursor: pointer; }
 .field input,.field select { border: 1px solid #e4e9e7; border-radius: 6px; padding: 10px; outline: 0; color: #34413b; background: white; font-size: 11px; }
 .field input:focus,.field select:focus { border-color: #77a18c; box-shadow: 0 0 0 2px #e8f1ec; }
 .ethiopian-date-field { position: relative; z-index: 1; }
+.ethiopian-date-field.is-open { z-index: 50; }
 .ethiopian-date-control { display: flex; position: relative; z-index: 2; }
 .ethiopian-date-control input { width: 100%; min-width: 0; border-radius: 6px 0 0 6px; }
 .ethiopian-date-trigger { display: grid; place-items: center; width: 38px; flex: 0 0 38px; border: 1px solid #e4e9e7; border-left: 0; border-radius: 0 6px 6px 0; color: #52645a; background: #f8faf9; }
@@ -1591,7 +1592,8 @@ button { cursor: pointer; }
 .video-reservations-page > .page-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .video-reservation-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
 .video-pending-badge { padding: 6px 9px; border: 1px solid #f0dfb8; border-radius: 20px; color: #825e20; background: #fff8e9; font: inherit; font-size: 10px; font-weight: 700; cursor: pointer; }
-.video-section-management,.video-booking-panel,.video-schedule-panel { overflow: hidden; }
+.video-section-management { overflow: hidden; }
+.video-booking-panel,.video-schedule-panel { overflow: visible; }
 .video-section-toolbar { display: grid; grid-template-columns: minmax(110px,.35fr) minmax(260px,1fr); align-items: end; gap: 12px; padding: 6px 18px 12px; }
 .video-section-add { display: flex; align-items: end; gap: 9px; }
 .video-section-add .field { flex: 1; }
@@ -1638,6 +1640,7 @@ button { cursor: pointer; }
   .video-section-row input { flex-basis: 100%; }
   .video-booking-form,.video-reservation-filters { grid-template-columns: minmax(0,1fr); }
   .video-booking-form .video-notes-field { grid-column: auto; }
+  .video-booking-form .ethiopian-date-picker,.video-reservation-filters .ethiopian-date-picker { left: 0; right: auto; width: min(280px,calc(100vw - 32px)); }
 }
 @media print {
   .video-reservations-page,.video-reservations-page * { visibility: visible !important; }

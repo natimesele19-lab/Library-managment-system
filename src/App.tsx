@@ -2838,6 +2838,10 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   ] as const;
   const userInitials = user.name.trim().split(/\s+/).slice(0, 2).map((part) => part[0] || "").join("").toUpperCase();
   const portalRole = user.patronType === "TEACHER" ? "teacherRole" : "studentRole";
+  const portalPageTitles: Partial<Record<PortalTab, string>> = {
+    catalog: "catalogPortal", digitalMedia: "digitalMedia", loans: "myLoans", reservations: "myReservations",
+  };
+  const portalPageTitle = portalPageTitles[tab];
   const languageOptions = [
     { code: "en", label: t("english") },
     { code: "am", label: t("amharic") },
@@ -2933,6 +2937,10 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       {error && <div className="notice" role="alert">{error}<button className="row-action" style={{ float: "right" }} onClick={() => setError("")}><X size={13} /></button></div>}
       {success && <div className="notice notice-success" role="status">{success}<button className="row-action" style={{ float: "right" }} onClick={() => setSuccess("")}><X size={13} /></button></div>}
       <div key={tab} className="page-transition">
+        {portalPageTitle && <div className="page-heading"><div>
+          <div className="eyebrow">{t(user.patronType === "TEACHER" ? "teacherPortal" : "studentPortal")}</div>
+          <h1 className="page-title">{t(portalPageTitle)}</h1>
+        </div></div>}
         {tab === "dashboard" && <>
           <div className="page-heading"><div><div className="eyebrow">{t(user.patronType === "TEACHER" ? "teacherPortal" : "studentPortal")}</div><h1 className="page-title welcome-greeting-title">{t("welcomeMember")}, {user.name}</h1><p className="page-description">{t("portalDescription")}</p></div></div>
           <div className="portal-stats-grid">

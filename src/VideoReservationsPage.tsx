@@ -12,6 +12,7 @@ type VideoReservation = {
   teacher: VideoTeacher;
   videoTitle: string;
   videoUrl?: string | null;
+  videoUrls?: string[];
   grade: number;
   sectionId?: string | null;
   sectionName?: string | null;
@@ -28,7 +29,7 @@ type Availability = { period: number; sectionId: string | null };
 type ReservationDraft = {
   teacherId: string;
   videoTitle: string;
-  videoUrl: string;
+  videoUrls: string[];
   grade: string;
   sectionId: string;
   ethiopianDate: string;
@@ -36,7 +37,7 @@ type ReservationDraft = {
   notes: string;
 };
 const emptyDraft = (teacherId = ""): ReservationDraft => ({
-  teacherId, videoTitle: "", videoUrl: "", grade: "", sectionId: "", ethiopianDate: "", period: "", notes: "",
+  teacherId, videoTitle: "", videoUrls: ["", "", ""], grade: "", sectionId: "", ethiopianDate: "", period: "", notes: "",
 });
 const grades = Array.from({ length: 12 }, (_, index) => index + 1);
 const statuses = ["PENDING", "APPROVED", "REJECTED", "COMPLETED", "CANCELLED"] as const;
@@ -61,6 +62,10 @@ export function VideoReservationsPage({ isAdmin, user }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const reservationVideoUrls = (reservation: VideoReservation) => {
+    const urls = reservation.videoUrls?.filter(Boolean).slice(0, 3) || [];
+    return urls.length ? urls : reservation.videoUrl ? [reservation.videoUrl] : [];
+  };
 
   const loadSections = useCallback(async () => {
     const result = await api.get<VideoSection[]>(`/grade-sections${isAdmin ? "?includeInactive=true" : ""}`);
@@ -142,7 +147,9 @@ export function VideoReservationsPage({ isAdmin, user }: {
     setSuccess("");
     try {
       const payload = {
-        teacherId: draft.teacherId, videoTitle: draft.videoTitle.trim(), videoUrl: draft.videoUrl.trim() || null,
+        teacherId: draft.teacherId, videoTitle: draft.videoTitle.trim(),
+        videoUrls: draft.videoUrls.map((url) => url.trim()).filter(Boolean),
+        videoUrl: draft.videoUrls.find((url) => url.trim())?.trim() || null,
         grade: Number(draft.grade), sectionId: draft.sectionId || null, ethiopianDate: draft.ethiopianDate,
         period: Number(draft.period), notes: draft.notes.trim() || null,
       };
@@ -162,7 +169,11 @@ export function VideoReservationsPage({ isAdmin, user }: {
   function startEdit(reservation: VideoReservation) {
     setEditing(reservation);
     setDraft({
-      teacherId: reservation.teacherId, videoTitle: reservation.videoTitle, videoUrl: reservation.videoUrl || "",
+      teacherId: reservation.teacherId, videoTitle: reservation.videoTitle,
+      videoUrls: (() => {
+        const urls = reservationVideoUrls(reservation);
+        return [urls[0] || "", urls[1] || "", urls[2] || ""];
+      })(),
       grade: String(reservation.grade), sectionId: reservation.sectionId || "",
       ethiopianDate: reservation.ethiopianDate, period: String(reservation.period), notes: reservation.notes || "",
     });
@@ -258,9 +269,9 @@ export function VideoReservationsPage({ isAdmin, user }: {
 
   function exportCsv() {
     const cells = [
-      [t("videoTeacher"), t("videoTitle"), t("grade"), t("videoSection"), t("ethiopianDateLabel"), t("videoPeriod"), t("status")],
+      [t("videoTeacher"), t("videoTitle"), t("videoLink1"), t("videoLink2"), t("videoLink3"), t("grade"), t("videoSection"), t("ethiopianDateLabel"), t("videoPeriod"), t("status")],
       ...reservations.map((reservation) => [
-        reservation.teacher.name, reservation.videoTitle, String(reservation.grade),
+        reservation.teacher.name, reservation.videoTitle, ...[0, 1, 2].map((index) => reservationVideoUrls(reservation)[index] || ""), String(reservation.grade),
         reservation.section?.name || reservation.sectionName || t("wholeGrade"),
         reservation.ethiopianDate, String(reservation.period), t(`videoStatus${reservation.status}`),
       ]),
@@ -319,7 +330,8 @@ export function VideoReservationsPage({ isAdmin, user }: {
           <option value="">{t("selectTeacher")}</option>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name} · {teacher.memberCode}</option>)}
         </select></label> : <label className="field"><span>{t("videoTeacher")}</span><input readOnly value={user.name} /></label>}
         <label className="field"><span>{t("videoTitleAm")}</span><input required maxLength={200} value={draft.videoTitle} onChange={(event) => setDraftValue("videoTitle", event.target.value)} /></label>
-        <label className="field"><span>{t("videoUrl")}</span><input type="url" placeholder="https://" value={draft.videoUrl} onChange={(event) => setDraftValue("videoUrl", event.target.value)} /></label>
+        {draft.videoUrls.map((url, index) => <label className="field" key={index}><span>{t(`videoLink${index + 1}`)}</span><input type="url" placeholder="https://" value={url}
+          onChange={(event) => setDraftValue("videoUrls", draft.videoUrls.map((current, currentIndex) => currentIndex === index ? event.target.value : current))} /></label>)}
         <label className="field"><span>{t("grade")}</span><select required value={draft.grade} onChange={(event) => setDraftValue("grade", event.target.value)}>
           <option value="">{t("selectGrade")}</option>{grades.map((grade) => <option key={grade} value={grade}>{grade}</option>)}
         </select></label>
@@ -371,7 +383,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
           const canEdit = canManageReservation && (isAdmin || reservation.status === "PENDING" || reservation.status === "APPROVED");
           return <tr key={reservation.id}>
             <td>{reservation.teacher.name}</td>
-            <td><strong>{reservation.videoTitle}</strong>{reservation.videoUrl && <a className="video-reservation-link" href={reservation.videoUrl} target="_blank" rel="noreferrer">{t("openVideo")}</a>}</td>
+            <td><strong>{reservation.videoTitle}</strong>{reservationVideoUrls(reservation).map((url, index) => <a className="video-reservation-link" key={url} href={url} target="_blank" rel="noreferrer">{t(`videoLink${index + 1}`)}</a>)}</td>
             <td>{reservation.grade}</td><td>{reservation.section?.name || reservation.sectionName || t("wholeGrade")}</td>
             <td>{formatEthiopianDate(ethiopianDateToGregorian(reservation.ethiopianDate) || "", i18n.language)}<small className="video-date-key">{reservation.ethiopianDate}</small></td>
             <td>{reservation.period}</td><td><span className={`video-status-badge video-status-${reservation.status.toLowerCase()}`}>{t(`videoStatus${reservation.status}`)}</span></td>

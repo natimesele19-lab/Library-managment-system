@@ -431,6 +431,7 @@ model VideoReservation {
   teacher          Patron                 @relation(fields: [teacherId], references: [id], onDelete: Restrict)
   videoTitle       String
   videoUrl         String?
+  videoUrls        String[]               @default([])
   grade            Int
   sectionId        String?
   section          GradeSection?          @relation(fields: [sectionId], references: [id], onDelete: Restrict)

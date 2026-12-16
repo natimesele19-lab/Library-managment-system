@@ -1476,6 +1476,18 @@ const validVideoDate = (value: unknown): string | null => {
 };
 const videoRequestBody = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+function validVideoUrls(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > 3) return null;
+  const urls: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") return null;
+    const url = item.trim();
+    if (!url) continue;
+    if (!isSecureFileUrl(url)) return null;
+    urls.push(url);
+  }
+  return urls;
+}
 async function activeVideoSection(tenantId: string, sectionId: unknown, grade: number) {
   if (sectionId === null || sectionId === undefined || sectionId === "") return null;
   if (typeof sectionId !== "string") return undefined;
@@ -1677,14 +1689,17 @@ app.post("/api/video-reservations", asyncRoute(async (req, res) => {
   if (!teacher) { res.status(400).json({ error: "Select an active teacher from this school." }); return; }
   const section = await activeVideoSection(tenantId, body.sectionId, grade);
   if (section === undefined) { res.status(400).json({ error: "Select an active section for the selected grade." }); return; }
-  if (body.videoUrl && (typeof body.videoUrl !== "string" || !isSecureFileUrl(body.videoUrl.trim()))) {
-    res.status(400).json({ error: "Video URL must be a valid HTTPS URL." }); return;
-  }
+  const videoUrls = "videoUrls" in body
+    ? validVideoUrls(body.videoUrls)
+    : body.videoUrl === undefined || body.videoUrl === null || body.videoUrl === ""
+      ? []
+      : validVideoUrls([body.videoUrl]);
+  if (!videoUrls) { res.status(400).json({ error: "Provide up to 3 valid HTTPS video URLs." }); return; }
   const slot = { tenantId, date, grade, period, sectionId: section?.id || null };
   const created = await prisma.$transaction(async (tx) => {
     if (await videoSlotIsTaken(tx, slot)) return null;
     return tx.videoReservation.create({ data: {
-      tenantId, teacherId: teacher.id, videoTitle, videoUrl: optionalText(body.videoUrl) || null, grade,
+      tenantId, teacherId: teacher.id, videoTitle, videoUrl: videoUrls[0] || null, videoUrls, grade,
       sectionId: section?.id || null, sectionName: section?.name || null, ethiopianDate: date, period,
       status: VideoReservationStatus.PENDING, notes: optionalText(body.notes),
     }, include: { teacher: { select: { id: true, name: true, memberCode: true } }, section: { select: { id: true, name: true } } } });
@@ -1771,11 +1786,15 @@ app.patch("/api/video-reservations/:id", asyncRoute(async (req, res) => {
   if ("grade" in body) data.grade = grade;
   if ("ethiopianDate" in body) data.ethiopianDate = date;
   if ("period" in body) data.period = period;
-  if ("videoUrl" in body) {
-    if (body.videoUrl && (typeof body.videoUrl !== "string" || !isSecureFileUrl(body.videoUrl.trim()))) {
-      res.status(400).json({ error: "Video URL must be a valid HTTPS URL." }); return;
-    }
-    data.videoUrl = optionalText(body.videoUrl) || null;
+  if ("videoUrls" in body || "videoUrl" in body) {
+    const videoUrls = "videoUrls" in body
+      ? validVideoUrls(body.videoUrls)
+      : body.videoUrl === undefined || body.videoUrl === null || body.videoUrl === ""
+        ? []
+        : validVideoUrls([body.videoUrl]);
+    if (!videoUrls) { res.status(400).json({ error: "Provide up to 3 valid HTTPS video URLs." }); return; }
+    data.videoUrls = videoUrls;
+    data.videoUrl = videoUrls[0] || null;
   }
   if ("notes" in body) data.notes = optionalText(body.notes) || null;
   const sectionChanged = "sectionId" in body && body.sectionId !== current.sectionId;

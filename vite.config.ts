@@ -25,16 +25,6 @@ export default defineConfig({
       globPatterns: ["**/*.{js,css,html,svg,png,jpg,jpeg,gif,webp,ico,woff2}"],
       runtimeCaching: [
         {
-          urlPattern: ({ url }) => url.pathname.endsWith("/api/public/settings"),
-          handler: "NetworkFirst",
-          options: {
-            cacheName: "public-library-settings",
-            networkTimeoutSeconds: 3,
-            expiration: { maxEntries: 1, maxAgeSeconds: 86_400 },
-            cacheableResponse: { statuses: [0, 200] },
-          },
-        },
-        {
           urlPattern: ({ request }) => request.destination === "image",
           handler: "CacheFirst",
           options: {

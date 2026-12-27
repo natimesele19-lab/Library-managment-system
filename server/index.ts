@@ -46,6 +46,19 @@ const defaultFinePerDay = Number(process.env.FINE_PER_DAY || 5);
 const platformName = "Libra";
 const defaultInstitutionName = "Yeka D/M/K/Mihret School";
 const defaultBrandColors = { primary: "#315d49", secondary: "#d2a66a" };
+const defaultPlatformCustomization = {
+  id: "global",
+  palette: "forest",
+  fontScale: "normal",
+  defaultPlan: "standard",
+  maxBooks: 1000,
+  maxMembers: 500,
+  maxStorageMb: 5120,
+};
+const platformPaletteIds = new Set([
+  "forest", "ocean", "amethyst", "berry", "coral", "cobalt", "teal", "emerald",
+  "rose", "amber", "slate", "indigo", "turquoise", "olive", "charcoal",
+]);
 const asyncRoute = (handler: (req: AuthRequest, res: Response) => Promise<unknown>) =>
   (req: AuthRequest, res: Response, next: NextFunction) => { void handler(req, res).catch(next); };
 const vapidConfiguration = () => ({
@@ -356,6 +369,10 @@ app.get("/api/public/catalog", asyncRoute(async (_req, res) => {
     select: { id: true, title: true, author: true, category: true, publishedYear: true, availableCopies: true },
   });
   res.json(books);
+}));
+app.get("/api/public/customization", asyncRoute(async (_req, res) => {
+  const customization = await prisma.platformCustomization.findUnique({ where: { id: "global" } });
+  res.json(customization ?? defaultPlatformCustomization);
 }));
 const passwordResetRequestMessage = "If an active account is registered with that phone number, a verification code has been sent.";
 async function findMemberUsersForPhone(phone: string) {
@@ -1003,6 +1020,48 @@ app.get("/api/platform/overview", requirePlatformAdmin, platformRoute(async (_re
   res.json({ totalSchools, totalBooks, activeMembers });
 }));
 
+app.put("/api/platform/customization", requirePlatformAdmin, platformRoute(async (req, res) => {
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+    res.status(400).json({ error: "A valid platform customization object is required." });
+    return;
+  }
+  const current = await prisma.platformCustomization.findUnique({ where: { id: "global" } });
+  const body = req.body as Record<string, unknown>;
+  const palette = body.palette ?? current?.palette ?? defaultPlatformCustomization.palette;
+  const fontScale = body.fontScale ?? current?.fontScale ?? defaultPlatformCustomization.fontScale;
+  const defaultPlan = body.defaultPlan ?? current?.defaultPlan ?? defaultPlatformCustomization.defaultPlan;
+  const maxBooks = body.maxBooks ?? current?.maxBooks ?? defaultPlatformCustomization.maxBooks;
+  const maxMembers = body.maxMembers ?? current?.maxMembers ?? defaultPlatformCustomization.maxMembers;
+  const maxStorageMb = body.maxStorageMb ?? current?.maxStorageMb ?? defaultPlatformCustomization.maxStorageMb;
+  if (typeof palette !== "string" || !platformPaletteIds.has(palette)) {
+    res.status(400).json({ error: "Choose one of the supported platform palettes." });
+    return;
+  }
+  if (fontScale !== "compact" && fontScale !== "normal" && fontScale !== "large") {
+    res.status(400).json({ error: "Font scale must be compact, normal, or large." });
+    return;
+  }
+  if (defaultPlan !== "starter" && defaultPlan !== "standard" && defaultPlan !== "plus") {
+    res.status(400).json({ error: "Choose a supported default plan." });
+    return;
+  }
+  const validQuota = (value: unknown, minimum: number, maximum: number): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= minimum && value <= maximum;
+  if (!validQuota(maxBooks, 1, 1_000_000) || !validQuota(maxMembers, 1, 1_000_000) ||
+      !validQuota(maxStorageMb, 64, 1_048_576)) {
+    res.status(400).json({ error: "Plan quotas must be whole numbers within the supported ranges." });
+    return;
+  }
+  const data = { palette, fontScale, defaultPlan, maxBooks, maxMembers, maxStorageMb };
+  const customization = await prisma.platformCustomization.upsert({
+    where: { id: "global" },
+    create: { id: "global", ...data },
+    update: data,
+  });
+  await audit(req, "UPDATE", "PLATFORM_CUSTOMIZATION", customization.id);
+  res.json(customization);
+}));
+
 app.get("/api/platform/tenants", requirePlatformAdmin, platformRoute(async (_req, res) => {
   const tenants = await prisma.tenant.findMany({
     orderBy: { createdAt: "desc" },
@@ -1050,9 +1109,21 @@ app.post("/api/platform/tenants", requirePlatformAdmin, platformRoute(async (req
     res.status(400).json({ error: "Enter a valid contact email address." });
     return;
   }
+  const platformDefaults = await prisma.platformCustomization.findUnique({ where: { id: "global" } })
+    ?? defaultPlatformCustomization;
   try {
     const tenant = await prisma.$transaction(async (transaction) => {
-      const created = await transaction.tenant.create({ data: { name, slug, ...profile } });
+      const created = await transaction.tenant.create({
+        data: {
+          name,
+          slug,
+          ...profile,
+          plan: platformDefaults.defaultPlan,
+          bookQuota: platformDefaults.maxBooks,
+          memberQuota: platformDefaults.maxMembers,
+          storageQuotaMb: platformDefaults.maxStorageMb,
+        },
+      });
       await transaction.librarySetting.create({
         data: { tenantId: created.id, libraryName: created.name, appTitle: `${created.name} Library` },
       });
@@ -1188,6 +1259,74 @@ app.put("/api/platform/tenants/:id", requirePlatformAdmin, platformRoute(async (
     }
     throw error;
   }
+}));
+
+app.delete("/api/platform/tenants/:id", requirePlatformAdmin, platformRoute(async (req, res) => {
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
+      typeof (req.body as Record<string, unknown>).confirmName !== "string") {
+    res.status(400).json({ error: "Type the exact school name to confirm deletion." });
+    return;
+  }
+  const tenant = await prisma.tenant.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, name: true },
+  });
+  if (!tenant) throw new ApiError(404, "School not found.");
+  if (tenant.id === "default") {
+    throw new ApiError(400, "The default school cannot be deleted.");
+  }
+  if ((req.body as Record<string, unknown>).confirmName !== tenant.name) {
+    throw new ApiError(400, "The confirmation must exactly match the school name.");
+  }
+
+  const deleted = await prisma.$transaction(async (transaction) => {
+    const currentTenant = await transaction.tenant.findUnique({
+      where: { id: tenant.id },
+      select: { id: true, name: true },
+    });
+    if (!currentTenant) throw new ApiError(404, "School not found.");
+    if (currentTenant.id === "default") {
+      throw new ApiError(400, "The default school cannot be deleted.");
+    }
+    if ((req.body as Record<string, unknown>).confirmName !== currentTenant.name) {
+      throw new ApiError(400, "The confirmation must exactly match the school name.");
+    }
+
+    const counts = {
+      pushSubscriptions: (await transaction.pushSubscription.deleteMany({ where: { schoolId: tenant.id } })).count,
+      videoReservations: (await transaction.videoReservation.deleteMany({ where: { tenantId: tenant.id } })).count,
+      reservations: (await transaction.bookReservation.deleteMany({ where: { tenantId: tenant.id } })).count,
+      finePayments: (await transaction.finePayment.deleteMany({ where: { tenantId: tenant.id } })).count,
+      reminders: (await transaction.overdueReminder.deleteMany({ where: { tenantId: tenant.id } })).count,
+      overduePushes: (await transaction.overduePushNotification.deleteMany({ where: { tenantId: tenant.id } })).count,
+      loanItems: (await transaction.loanItem.deleteMany({ where: { tenantId: tenant.id } })).count,
+      loans: (await transaction.loan.deleteMany({ where: { tenantId: tenant.id } })).count,
+      patrons: (await transaction.patron.deleteMany({ where: { tenantId: tenant.id } })).count,
+      users: (await transaction.user.deleteMany({ where: { tenantId: tenant.id } })).count,
+      settings: (await transaction.librarySetting.deleteMany({ where: { tenantId: tenant.id } })).count,
+      customFields: (await transaction.customField.deleteMany({ where: { tenantId: tenant.id } })).count,
+      auditLogs: (await transaction.auditLog.deleteMany({ where: { tenantId: tenant.id } })).count,
+      inventory: (await transaction.inventoryAsset.deleteMany({ where: { tenantId: tenant.id } })).count,
+      media: (await transaction.mediaAsset.deleteMany({ where: { tenantId: tenant.id } })).count,
+      gradeSections: (await transaction.gradeSection.deleteMany({ where: { tenantId: tenant.id } })).count,
+      examSheets: (await transaction.examSheet.deleteMany({ where: { tenantId: tenant.id } })).count,
+      books: (await transaction.book.deleteMany({ where: { tenantId: tenant.id } })).count,
+    };
+    await transaction.auditLog.create({
+      data: {
+        tenantId: "default",
+        userId: req.user?.id,
+        action: "DELETE",
+        entity: "TENANT",
+        entityId: tenant.id,
+        details: JSON.stringify({ name: tenant.name, deletedCounts: counts }),
+        ipAddress: req.ip,
+      },
+    });
+    await transaction.tenant.delete({ where: { id: tenant.id } });
+    return counts;
+  });
+  res.json({ id: tenant.id, name: tenant.name, deletedCounts: deleted });
 }));
 
 app.get("/api/portal/me", asyncRoute(async (req, res) => {

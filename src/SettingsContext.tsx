@@ -8,6 +8,41 @@ export type BrandColors = { primary: string; secondary: string };
 
 export const DEFAULT_BRAND_COLORS: BrandColors = { primary: "#315d49", secondary: "#d2a66a" };
 
+export const PLATFORM_PALETTES = [
+  { id: "forest", label: "Forest", primary: "#315d49", soft: "#eaf2ee", border: "#c9ded3", darkSoft: "#263d33", darkBorder: "#466458" },
+  { id: "ocean", label: "Ocean", primary: "#17647a", soft: "#e5f3f7", border: "#bcdde6", darkSoft: "#203a43", darkBorder: "#3c6673" },
+  { id: "amethyst", label: "Amethyst", primary: "#68438a", soft: "#f1eafa", border: "#d8c7e8", darkSoft: "#382c47", darkBorder: "#624d77" },
+  { id: "berry", label: "Berry", primary: "#923e62", soft: "#faeaf1", border: "#edc7d7", darkSoft: "#462d38", darkBorder: "#74495c" },
+  { id: "coral", label: "Coral", primary: "#a44632", soft: "#fbece7", border: "#edc9be", darkSoft: "#482f29", darkBorder: "#7b5145" },
+  { id: "cobalt", label: "Cobalt", primary: "#345b9b", soft: "#e9effa", border: "#c6d4ee", darkSoft: "#2a3549", darkBorder: "#4b6388" },
+  { id: "teal", label: "Teal", primary: "#14766f", soft: "#e4f4f1", border: "#b9dfd9", darkSoft: "#233c3a", darkBorder: "#416e69" },
+  { id: "emerald", label: "Emerald", primary: "#247047", soft: "#e8f4eb", border: "#c4dfca", darkSoft: "#283d30", darkBorder: "#4b7055" },
+  { id: "rose", label: "Rose", primary: "#9c4562", soft: "#faedf1", border: "#eccbd6", darkSoft: "#462f38", darkBorder: "#784e5e" },
+  { id: "amber", label: "Amber", primary: "#80540b", soft: "#f8f0df", border: "#e9d5a9", darkSoft: "#403725", darkBorder: "#71603b" },
+  { id: "slate", label: "Slate", primary: "#475569", soft: "#edf1f5", border: "#cdd5df", darkSoft: "#303944", darkBorder: "#586575" },
+  { id: "indigo", label: "Indigo", primary: "#4b4f9a", soft: "#eeedfa", border: "#cecef0", darkSoft: "#32334c", darkBorder: "#5c5e88" },
+  { id: "turquoise", label: "Turquoise", primary: "#08768b", soft: "#e3f3f6", border: "#b8dfe6", darkSoft: "#213c43", darkBorder: "#3e6d77" },
+  { id: "olive", label: "Olive", primary: "#5b6825", soft: "#f1f3e5", border: "#d9dfb7", darkSoft: "#383d2a", darkBorder: "#66704a" },
+  { id: "charcoal", label: "Charcoal", primary: "#46505a", soft: "#edf0f2", border: "#cfd5da", darkSoft: "#30383f", darkBorder: "#59636b" },
+] as const;
+export type PlatformPaletteId = typeof PLATFORM_PALETTES[number]["id"];
+export type PlatformCustomization = {
+  palette: PlatformPaletteId;
+  fontScale: "compact" | "normal" | "large";
+  defaultPlan: "starter" | "standard" | "plus";
+  maxBooks: number;
+  maxMembers: number;
+  maxStorageMb: number;
+};
+export const DEFAULT_PLATFORM_CUSTOMIZATION: PlatformCustomization = {
+  palette: "forest",
+  fontScale: "normal",
+  defaultPlan: "standard",
+  maxBooks: 1000,
+  maxMembers: 500,
+  maxStorageMb: 5120,
+};
+
 export function contrastingText(color: string): string {
   const channels = color.match(/^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i);
   if (!channels) return "#ffffff";
@@ -86,6 +121,35 @@ function normalizeBrandColors(value: unknown): BrandColors {
   };
 }
 
+function normalizePlatformCustomization(value: unknown): PlatformCustomization {
+  const source = value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+  const palette = PLATFORM_PALETTES.some(({ id }) => id === source.palette)
+    ? source.palette as PlatformPaletteId
+    : DEFAULT_PLATFORM_CUSTOMIZATION.palette;
+  const fontScale = source.fontScale === "compact" || source.fontScale === "large"
+    ? source.fontScale
+    : "normal";
+  const defaultPlan = source.defaultPlan === "starter" || source.defaultPlan === "plus"
+    ? source.defaultPlan
+    : "standard";
+  const readQuota = (key: keyof PlatformCustomization) => {
+    const valueAtKey = source[key];
+    return typeof valueAtKey === "number" && Number.isSafeInteger(valueAtKey) && valueAtKey > 0
+      ? valueAtKey
+      : DEFAULT_PLATFORM_CUSTOMIZATION[key] as number;
+  };
+  return {
+    palette,
+    fontScale,
+    defaultPlan,
+    maxBooks: readQuota("maxBooks"),
+    maxMembers: readQuota("maxMembers"),
+    maxStorageMb: readQuota("maxStorageMb"),
+  };
+}
+
 export function normalizeLibrarySettings(value: unknown): LibrarySettings {
   const source = value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -126,9 +190,12 @@ export function normalizeLibrarySettings(value: unknown): LibrarySettings {
 type SettingsContextValue = {
   settings: LibrarySettings;
   setSettings: Dispatch<SetStateAction<LibrarySettings>>;
+  customization: PlatformCustomization;
+  setCustomization: Dispatch<SetStateAction<PlatformCustomization>>;
   language: string;
   setLanguage: (language: "en" | "am" | "om") => Promise<void>;
   saveSettings: (settings: LibrarySettings) => Promise<LibrarySettings>;
+  savePlatformCustomization: (customization: PlatformCustomization) => Promise<PlatformCustomization>;
   changeAdminPassword: (currentPassword: string, newPassword: string) => Promise<void>;
 };
 
@@ -143,15 +210,27 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       typeof nextSettings === "function" ? nextSettings(currentSettings) : nextSettings,
     ));
   }, []);
+  const [customization, setCustomizationState] = useState(DEFAULT_PLATFORM_CUSTOMIZATION);
+  const customizationRevision = useRef(0);
+  const setCustomization = useCallback<Dispatch<SetStateAction<PlatformCustomization>>>((nextCustomization) => {
+    customizationRevision.current += 1;
+    setCustomizationState((currentCustomization) => normalizePlatformCustomization(
+      typeof nextCustomization === "function" ? nextCustomization(currentCustomization) : nextCustomization,
+    ));
+  }, []);
   const [language, setCurrentLanguage] = useState(getCurrentLanguage());
 
   useEffect(() => {
     let cancelled = false;
     const revision = settingsRevision.current;
-    void api.get<unknown>("/public/settings").then((response) => {
+    void api.getStale<unknown>("/public/settings", (response) => {
       if (!cancelled && settingsRevision.current === revision) {
         const loadedSettings = normalizeLibrarySettings(response);
-        settingsRevision.current += 1;
+        setSettingsState(loadedSettings);
+      }
+    }).then((response) => {
+      if (!cancelled && settingsRevision.current === revision) {
+        const loadedSettings = normalizeLibrarySettings(response);
         setSettingsState(loadedSettings);
         const preferredLanguage = localStorage.getItem("library-language");
         const nextLanguage = isSupportedLanguage(preferredLanguage)
@@ -161,6 +240,18 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       }
     }).catch((cause: unknown) => {
       if (!cancelled) console.warn("Unable to load library branding; using default settings.", cause);
+    });
+    const customizationStartRevision = customizationRevision.current;
+    void api.getStale<unknown>("/public/customization", (response) => {
+      if (!cancelled && customizationRevision.current === customizationStartRevision) {
+        setCustomizationState(normalizePlatformCustomization(response));
+      }
+    }).then((response) => {
+      if (!cancelled && customizationRevision.current === customizationStartRevision) {
+        setCustomizationState(normalizePlatformCustomization(response));
+      }
+    }).catch((cause: unknown) => {
+      if (!cancelled) console.warn("Unable to load platform appearance; using the default palette.", cause);
     });
     return () => { cancelled = true; };
   }, []);
@@ -178,6 +269,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   return <SettingsContext.Provider value={{
     settings,
     setSettings,
+    customization,
+    setCustomization,
     language,
     setLanguage: async (nextLanguage) => { await i18n.changeLanguage(nextLanguage); },
     saveSettings: async (nextSettings) => {
@@ -185,6 +278,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       setSettings(savedSettings);
       await i18n.changeLanguage(savedSettings.defaultLanguage);
       return savedSettings;
+    },
+    savePlatformCustomization: async (nextCustomization) => {
+      const saved = normalizePlatformCustomization(
+        await api.put<unknown>("/platform/customization", nextCustomization),
+      );
+      setCustomization(saved);
+      return saved;
     },
     changeAdminPassword: async (currentPassword, newPassword) => {
       await api.post("/admin/change-password", { currentPassword, newPassword });

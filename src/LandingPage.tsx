@@ -1,8 +1,8 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  ArrowRight, ArrowUpRight, BookOpen, Globe2, Languages, LibraryBig, Mail, Menu, Moon, Phone,
-  QrCode, Repeat2, Search, ShieldCheck, Sparkles, Sun, X,
+  ArrowRight, ArrowUpRight, BookOpen, Globe2, Languages, LibraryBig, Mail, Menu, Phone,
+  QrCode, Repeat2, Search, ShieldCheck, Sparkles, X,
 } from "lucide-react";
 import { api } from "./api";
 import i18n, { getCurrentLanguage, getSafeTranslation } from "./i18n";
@@ -24,8 +24,8 @@ const features = [
   { icon: Repeat2, number: "04", title: "landingFeatureLoans", description: "landingFeatureLoansDetail" },
 ];
 
-export function LandingPage({ settings: incomingSettings, onLogin, installControl, darkMode, onToggleTheme }: {
-  settings?: LibrarySettings | null; onLogin: () => void; installControl: ReactNode; darkMode: boolean; onToggleTheme: () => void;
+export function LandingPage({ settings: incomingSettings, onLogin }: {
+  settings?: LibrarySettings | null; onLogin: () => void;
 }) {
   const { t } = useTranslation();
   const settings = normalizeLibrarySettings(incomingSettings);
@@ -36,11 +36,14 @@ export function LandingPage({ settings: incomingSettings, onLogin, installContro
 
   useEffect(() => {
     let cancelled = false;
-    void api.get<PublicBook[]>("/public/catalog").then((records) => {
-      if (!cancelled) setBooks(records);
-    }).catch(() => {
+    const applyCatalog = (records: PublicBook[]) => {
+      if (cancelled) return;
+      setBooks(records);
+      setCatalogError("");
+      setCatalogLoading(false);
+    };
+    void api.getStale<PublicBook[]>("/public/catalog", applyCatalog).then(applyCatalog).catch(() => {
       if (!cancelled) setCatalogError(t("catalogUnavailable"));
-    }).finally(() => {
       if (!cancelled) setCatalogLoading(false);
     });
     return () => { cancelled = true; };
@@ -74,9 +77,9 @@ export function LandingPage({ settings: incomingSettings, onLogin, installContro
   };
 
   return <main className="landing-page" style={{
-    "--landing-primary": settings.landingColors.primary,
+    "--landing-primary": `var(--ui-accent, ${settings.landingColors.primary})`,
     "--landing-secondary": settings.landingColors.secondary,
-    "--landing-primary-text": contrastingText(settings.landingColors.primary),
+    "--landing-primary-text": `var(--ui-accent-text, ${contrastingText(settings.landingColors.primary)})`,
     "--landing-secondary-text": contrastingText(settings.landingColors.secondary),
   } as CSSProperties}>
     <div className="landing-grid-overlay" aria-hidden="true" />
@@ -89,7 +92,6 @@ export function LandingPage({ settings: incomingSettings, onLogin, installContro
       <button className="landing-menu-toggle" type="button" aria-label={menuOpen ? t("closeNavigation") : t("openNavigation")} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
         {menuOpen ? <X size={20} /> : <Menu size={20} />}
       </button>
-      {installControl}
       <nav className={`landing-nav-links ${menuOpen ? "is-open" : ""}`} aria-label={t("mainNavigation")}>
         <a href="#features" onClick={closeMenu}>{t("features")}</a>
         <a href="#about" onClick={closeMenu}>{t("about")}</a>
@@ -104,9 +106,6 @@ export function LandingPage({ settings: incomingSettings, onLogin, installContro
             <option value="en">{t("english")}</option><option value="am">{t("amharic")}</option><option value="om">{t("afaanOromo")}</option>
           </select>
         </label>
-        <button type="button" className="landing-language-toggle landing-theme-toggle" aria-label={t(darkMode ? "lightMode" : "darkMode")} title={t(darkMode ? "lightMode" : "darkMode")} onClick={onToggleTheme}>
-          {darkMode ? <Sun size={14} /> : <Moon size={14} />}<span>{t(darkMode ? "lightMode" : "darkMode")}</span>
-        </button>
         <button type="button" className="landing-nav-login" onClick={() => { closeMenu(); onLogin(); }}>{t("goToLogin")} <ArrowUpRight size={15} /></button>
       </nav>
     </header>

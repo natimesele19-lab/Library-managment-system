@@ -223,6 +223,7 @@ async function syncOfflineQueue(): Promise<void> {
 }
 
 let syncingQueue = false;
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
 if (typeof window !== "undefined") {
   window.addEventListener("online", () => { void syncOfflineQueue(); });
   if (navigator.onLine) void syncOfflineQueue();
@@ -301,6 +302,39 @@ export async function request<T>(path: string, options: RequestInit = {}, allowQ
   return body as T;
 }
 
+function deduplicatedGet<T>(path: string): Promise<T> {
+  const key = `${cachePrefix()}${encodeURIComponent(path)}`;
+  const current = inFlightGetRequests.get(key);
+  if (current) return current as Promise<T>;
+  const pending = request<T>(path);
+  inFlightGetRequests.set(key, pending);
+  void pending.then(
+    () => { if (inFlightGetRequests.get(key) === pending) inFlightGetRequests.delete(key); },
+    () => { if (inFlightGetRequests.get(key) === pending) inFlightGetRequests.delete(key); },
+  );
+  return pending;
+}
+
+const staleWhileRevalidatePaths = new Set([
+  "/public/settings",
+  "/public/catalog",
+  "/public/customization",
+]);
+
+function getStale<T>(path: string, onUpdate: (value: T) => void, onError?: (error: unknown) => void): Promise<T> {
+  const pathname = path.split("?", 1)[0];
+  if (!staleWhileRevalidatePaths.has(pathname)) {
+    return Promise.reject(new Error(`Stale reads are not enabled for ${pathname}.`));
+  }
+  const cached = readCache<T>(path);
+  if (cached === undefined) return deduplicatedGet<T>(path);
+  void deduplicatedGet<T>(path).then(onUpdate).catch((cause: unknown) => {
+    if (onError) onError(cause);
+    else console.warn(`Unable to refresh cached public data for ${pathname}.`, cause);
+  });
+  return Promise.resolve(cached);
+}
+
 export async function download(path: string): Promise<Blob> {
   const token = localStorage.getItem("library-token");
   const response = await fetchApi(path, {
@@ -315,9 +349,13 @@ export async function download(path: string): Promise<Blob> {
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>(path),
+  get: <T>(path: string) => deduplicatedGet<T>(path),
+  getStale,
   post: <T>(path: string, data: unknown) => request<T>(path, { method: "POST", body: JSON.stringify(data) }),
   patch: <T>(path: string, data: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(data) }),
   put: <T>(path: string, data: unknown) => request<T>(path, { method: "PUT", body: JSON.stringify(data) }),
-  delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),
+  delete: <T>(path: string, data?: unknown) => request<T>(path, {
+    method: "DELETE",
+    ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+  }),
 };

@@ -5,15 +5,15 @@ import {
   CalendarDays, Camera, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign,
   Clock3, Download, ExternalLink, Eye, EyeOff, FileAudio, FileText, GraduationCap, Languages, LayoutGrid, List, Maximize2, Minimize2, Moon, Play,
   KeyRound, LayoutDashboard, LibraryBig, LogOut, Menu, MoreHorizontal, Package, Pencil, Plus, Search,
-  MapPin, Mail, Phone, Power, QrCode, RotateCcw, Settings, ShieldCheck, SlidersHorizontal, Sun, Trash2, Users, WifiOff, X,
+  MapPin, Mail, Palette, Phone, Power, QrCode, RotateCcw, Settings, ShieldCheck, SlidersHorizontal, Sun, Trash2, Type, Users, WifiOff, X,
 } from "lucide-react";
 import {
   Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip,
   XAxis, YAxis,
 } from "recharts";
 import { api, download, request, setApiTenantId, type ApiRecord } from "./api";
-import i18n from "./i18n";
-import { contrastingText, DEFAULT_BRAND_COLORS, PLATFORM_NAME, useSettings, type BrandColors, type LibrarySettings } from "./SettingsContext";
+import i18n, { getSafeTranslation } from "./i18n";
+import { contrastingText, DEFAULT_LIBRARY_SETTINGS, DEFAULT_PLATFORM_CUSTOMIZATION, PLATFORM_PALETTES, PLATFORM_NAME, useSettings, type BrandColors, type LibrarySettings, type PlatformCustomization } from "./SettingsContext";
 import { CameraScanner } from "./CameraScanner";
 import { BorrowerLookup } from "./BorrowerLookup";
 import { IDCard, type IDCardPatron } from "./IDCard";
@@ -101,6 +101,7 @@ type Account = { id: string; name: string; username?: string; email: string; rol
 type PlatformTenant = {
   id: string; slug: string; name: string; city: string; region: string; contactEmail: string; contactPhone: string;
   active: boolean; createdAt: string; adminEmail: string; logoUrl: string; _count?: { books: number; patrons: number; users: number };
+  plan: PlatformCustomization["defaultPlan"]; bookQuota: number; memberQuota: number; storageQuotaMb: number;
 };
 type PlatformMetrics = { totalSchools: number; totalBooks: number; activeMembers: number };
 type PlatformTenantDraft = Partial<PlatformTenant> & { adminPassword?: string };
@@ -152,12 +153,6 @@ const navItems: { page: Page; icon: typeof LayoutDashboard; label: string; secti
 const mediaCategories = ["Textbooks", "Course Materials", "Exam Sheets", "Fiction", "Others"];
 const pdfCategoryBoxes = ["Textbooks", "Course Materials", "Exam Sheets", "Fiction", "Others"];
 const videoGradeCategories = Array.from({ length: 12 }, (_, index) => `Grade ${index + 1}`);
-const brandColorPresets = [
-  { name: "Emerald", primary: "#315d49", secondary: "#d2a66a" },
-  { name: "Blue", primary: "#1d4ed8", secondary: "#38bdf8" },
-  { name: "Indigo", primary: "#4338ca", secondary: "#a78bfa" },
-  { name: "Amber", primary: "#92400e", secondary: "#fbbf24" },
-];
 function normalizedPdfCategory(item: Row): string {
   const key = toText(item.key);
   if (key.startsWith("exam-sheet:")) return "Exam Sheets";
@@ -675,9 +670,9 @@ function Login({ onLogin, onBackToLanding, logoUrl, colors }: {
         : view === "resetVerify" ? t("verifyCode") : t("resetPassword");
 
   return <main className="login-wrap" style={{
-    "--login-primary": colors.primary,
+    "--login-primary": `var(--ui-accent, ${colors.primary})`,
     "--login-secondary": colors.secondary,
-    "--login-primary-text": contrastingText(colors.primary),
+    "--login-primary-text": `var(--ui-accent-text, ${contrastingText(colors.primary)})`,
   } as CSSProperties}>
     <div className="login-grid-overlay" aria-hidden="true" />
     <div className="login-layout">
@@ -687,8 +682,7 @@ function Login({ onLogin, onBackToLanding, logoUrl, colors }: {
             <button type="button" className="login-logo-home" aria-label={t("loginLogoHome")} title={t("loginLogoHome")} onClick={onBackToLanding}>
               {logoUrl ? <img src={secureFileUrl(logoUrl)} alt="" /> : <LibraryBig size={19} />}
             </button>
-            <span><strong>{PLATFORM_NAME}</strong><small>{t("signInAs")}</small></span>
-            <InstallAppControl t={t} />
+            <span><strong>{PLATFORM_NAME}</strong></span>
           </div>
           <h2 id="login-form-title" className="page-title">{title}</h2>
           {view === "login" ? <>
@@ -721,46 +715,21 @@ function Login({ onLogin, onBackToLanding, logoUrl, colors }: {
   </main>;
 }
 
-function BrandColorEditor({ title, colors, onChange, onReset, t }: {
-  title: string; colors: BrandColors; onChange: (colors: BrandColors) => void; onReset: () => void;
-  t: (key: string) => string;
-}) {
-  const fields = [["primary", "primaryColor"], ["secondary", "highlightColor"]] as const;
-  return <section className="brand-color-editor">
-    <div className="brand-color-editor-heading"><div><strong>{title}</strong><small>{t("brandColorHelp")}</small></div>
-      <button type="button" className="button" onClick={onReset}><RotateCcw size={13} />{t("resetColors")}</button>
-    </div>
-    <div className="brand-color-presets" role="group" aria-label={t("colorPresets")}>
-      {brandColorPresets.map((preset) => <button key={preset.name} type="button" className="brand-color-preset"
-        onClick={() => onChange({ primary: preset.primary, secondary: preset.secondary })}>
-        <span aria-hidden="true"><i style={{ backgroundColor: preset.primary }} /><i style={{ backgroundColor: preset.secondary }} /></span>{preset.name}
-      </button>)}
-    </div>
-    <div className="brand-color-fields">{fields.map(([key, label]) => {
-      const valid = /^#[\da-f]{6}$/i.test(colors[key]);
-      return <label className="field brand-color-field" key={key}><span>{t(label)}</span>
-        <span className="brand-color-inputs">
-          <input type="color" aria-label={`${t(label)} picker`} value={valid ? colors[key] : DEFAULT_BRAND_COLORS[key]}
-            onChange={(event) => onChange({ ...colors, [key]: event.target.value })} />
-          <input type="text" aria-label={`${t(label)} hex`} value={colors[key]}
-            maxLength={7} pattern="#[0-9a-fA-F]{6}" onChange={(event) => onChange({ ...colors, [key]: event.target.value })} />
-        </span>
-      </label>;
-    })}</div>
-  </section>;
-}
-
-function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSettings, onUploadLogo, onSwitchTenant, onSignOut }: {
+function PlatformAdminDashboard({ settings, customization, account, darkMode, onToggleTheme, onAccountUpdate, onSaveSettings, onSaveCustomization, onUploadLogo, onSwitchTenant, onSignOut }: {
   settings: LibrarySettings;
+  customization: PlatformCustomization;
   account: Account;
+  darkMode: boolean;
+  onToggleTheme: () => void;
   onAccountUpdate: (account: Account) => void;
   onSaveSettings: (settings: LibrarySettings) => Promise<LibrarySettings>;
+  onSaveCustomization: (customization: PlatformCustomization) => Promise<PlatformCustomization>;
   onUploadLogo: (file: File) => Promise<string>;
   onSwitchTenant: (tenantId: string) => Promise<void>;
   onSignOut: () => void;
 }) {
   const { t } = useTranslation();
-  const [activeTab, setActiveTab] = useState<"overview" | "schools" | "branding" | "profile" | "security">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "schools" | "customization" | "profile" | "security">("overview");
   const [tenants, setTenants] = useState<PlatformTenant[]>([]);
   const [metrics, setMetrics] = useState<PlatformMetrics>({ totalSchools: 0, totalBooks: 0, activeMembers: 0 });
   const [loading, setLoading] = useState(true);
@@ -769,7 +738,11 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
   const [success, setSuccess] = useState("");
   const [query, setQuery] = useState("");
   const [settingsDraft, setSettingsDraft] = useState(settings);
+  const [customizationDraft, setCustomizationDraft] = useState(customization);
   const [editingTenantId, setEditingTenantId] = useState("");
+  const [deletingTenant, setDeletingTenant] = useState<PlatformTenant | null>(null);
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [translationMessage, setTranslationMessage] = useState("");
   const [tenantDraft, setTenantDraft] = useState<PlatformTenantDraft>({});
   const [newSchool, setNewSchool] = useState({
     name: "", slug: "", city: "", region: "", contactEmail: "", contactPhone: "",
@@ -779,6 +752,7 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
   const [profilePassword, setProfilePassword] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
 
   useEffect(() => { setSettingsDraft(settings); }, [settings]);
+  useEffect(() => { setCustomizationDraft(customization); }, [customization]);
   useEffect(() => { setProfileDraft((current) => ({ ...current, username: account.username || "", email: account.email })); }, [account]);
 
   const reload = useCallback(async () => {
@@ -874,6 +848,25 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
     }
   }
 
+  async function deleteTenant(event: FormEvent) {
+    event.preventDefault();
+    if (!deletingTenant || deleteConfirmation !== deletingTenant.name) return;
+    setBusy(true);
+    setError("");
+    setSuccess("");
+    try {
+      await api.delete(`/platform/tenants/${deletingTenant.id}`, { confirmName: deleteConfirmation });
+      setSuccess(t("deleteSchoolSuccess", { name: deletingTenant.name }));
+      setDeletingTenant(null);
+      setDeleteConfirmation("");
+      await reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("deleteSchoolFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveSettings(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -885,6 +878,22 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
       setSuccess(t("globalSettingsSaved"));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to save global settings.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCustomization(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setSuccess("");
+    try {
+      const saved = await onSaveCustomization(customizationDraft);
+      setCustomizationDraft(saved);
+      setSuccess(t("customizationSaved"));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("customizationSaveFailed"));
     } finally {
       setBusy(false);
     }
@@ -909,6 +918,29 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
 
   function updateSetting<K extends keyof LibrarySettings>(key: K, value: LibrarySettings[K]) {
     setSettingsDraft((current) => ({ ...current, [key]: value }));
+  }
+
+  function updateTranslation(language: "en" | "am" | "om", key: string, value: string) {
+    const mapKey = language === "en" ? "englishText" : language === "am" ? "amharicText" : "omText";
+    setSettingsDraft((current) => ({
+      ...current,
+      [mapKey]: { ...current[mapKey], [key]: value },
+      ...(language === "en" && key in current ? { [key]: value } : {}),
+    }));
+  }
+
+  function suggestTranslation(key: keyof LibrarySettings) {
+    const english = String(settingsDraft[key] ?? "");
+    const defaultEnglish = String(DEFAULT_LIBRARY_SETTINGS[key] ?? "");
+    const amharic = english === defaultEnglish ? getSafeTranslation("am", key) : "";
+    const oromo = english === defaultEnglish ? getSafeTranslation("om", key) : "";
+    if ((!amharic || amharic === english) && (!oromo || oromo === english)) {
+      setTranslationMessage(t("translationUnavailable"));
+      return;
+    }
+    if (amharic && amharic !== english) updateTranslation("am", key, amharic);
+    if (oromo && oromo !== english) updateTranslation("om", key, oromo);
+    setTranslationMessage(t("translationOfflineNote"));
   }
 
   async function saveProfile(event: FormEvent) {
@@ -960,6 +992,10 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
       <div className="platform-top-actions">
         <span className="platform-owner-badge"><ShieldCheck size={14} />{t("platformOwner")}</span>
         <InstallAppControl t={t} />
+        <button type="button" className="icon-button" aria-label={t(darkMode ? "lightMode" : "darkMode")}
+          title={t(darkMode ? "lightMode" : "darkMode")} onClick={onToggleTheme}>
+          {darkMode ? <Sun size={15} /> : <Moon size={15} />}
+        </button>
         <select className="select-control platform-language-select" aria-label={t("language")} value={i18n.language.split("-")[0]}
           onChange={(event) => { void i18n.changeLanguage(event.target.value); }}>
           <option value="en">{t("english")}</option><option value="am">{t("amharic")}</option><option value="om">{t("afaanOromo")}</option>
@@ -976,7 +1012,7 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
       <nav className="platform-tabs" role="tablist" aria-label={t("platformSections")}>
         {([
           ["overview", "overview", LayoutDashboard], ["schools", "schoolsAndTenants", Building2],
-          ["branding", "landingBranding", SlidersHorizontal], ["profile", "accountProfile", Users],
+          ["customization", "customization", Palette], ["profile", "accountProfile", Users],
           ["security", "accountSecurity", KeyRound],
         ] as const).map(([id, label, Icon]) => <button key={id} type="button" role="tab" aria-selected={activeTab === id}
           className={`platform-tab ${activeTab === id ? "active" : ""}`} onClick={() => setActiveTab(id)}>
@@ -994,9 +1030,10 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
         </article>)}
       </section>}
       {activeTab === "schools" && <div className="platform-workspace-grid">
-        <div className="platform-column">
-          <section className="panel platform-panel">
-            <div className="panel-head"><div><div className="panel-title">{t("schoolsAndInstitutions")}</div><div className="panel-subtitle">{t("manageSchoolWorkspaces")}</div></div><span className="platform-count">{t("totalCount", { count: tenants.length })}</span></div>
+          <section className="panel platform-panel platform-school-list-panel">
+            <div className="panel-head"><div><div className="panel-title">{t("schoolsAndInstitutions")}</div><div className="panel-subtitle">{t("manageSchoolWorkspaces")}</div></div>
+              <div className="platform-count-pills"><span>{t("totalCount", { count: tenants.length })}</span><span>{t("activeCount", { count: tenants.filter((tenant) => tenant.active).length })}</span><span>{t("suspendedCount", { count: tenants.filter((tenant) => !tenant.active).length })}</span></div>
+            </div>
             <div className="platform-school-tools">
               <label className="platform-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("searchSchools")} /></label>
             </div>
@@ -1012,12 +1049,20 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
                   {tenant.contactEmail && <span><Mail size={12} />{tenant.contactEmail}</span>}
                   {tenant.contactPhone && <span><Phone size={12} />{tenant.contactPhone}</span>}
                 </div>
-                <div className="platform-school-stats"><span>{t("bookCount", { count: tenant._count?.books ?? 0 })}</span><span>{t("memberCount", { count: tenant._count?.patrons ?? 0 })}</span></div>
+                <div className="platform-school-stats"><span className="platform-plan-pill">{t(`plan${tenant.plan.charAt(0).toUpperCase()}${tenant.plan.slice(1)}`)}</span>
+                  <span>{t("quotaBooks", { current: tenant._count?.books ?? 0, max: tenant.bookQuota })}</span>
+                  <span>{t("quotaMembers", { current: tenant._count?.patrons ?? 0, max: tenant.memberQuota })}</span>
+                  <span>{t("storageQuotaLabel", { quota: tenant.storageQuotaMb })}</span></div>
                 <div className="platform-school-actions">
                   {tenant.active && <button type="button" className="button button-primary" disabled={busy} onClick={() => void onSwitchTenant(tenant.id)}>{t("openWorkspace")} <span aria-hidden="true">→</span></button>}
                   <button type="button" className="button" disabled={busy} onClick={() => editTenant(tenant)}><Pencil size={13} />{t("edit")}</button>
                   <button type="button" className={`button ${tenant.active ? "button-danger" : ""}`} disabled={busy} onClick={() => void toggleTenant(tenant)}>
                     <Power size={13} />{tenant.active ? t("suspend") : t("activate")}
+                  </button>
+                  <button type="button" className="button button-danger" disabled={busy || tenant.id === "default"}
+                    title={tenant.id === "default" ? t("defaultSchoolProtected") : t("deleteSchool")}
+                    onClick={() => { setDeletingTenant(tenant); setDeleteConfirmation(""); }}>
+                    <Trash2 size={13} />{t("deleteSchool")}
                   </button>
                 </div>
               </article>) : <p className="platform-empty">{query ? t("noMatchingSchools") : t("noSchoolsYet")}</p>}
@@ -1050,7 +1095,7 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
               <button type="submit" className="button button-primary" disabled={busy}>{busy ? t("saving") : t("saveSchoolProfile")}</button>
             </form>}
           </section>
-          <section className="panel platform-panel">
+          <section className="panel platform-panel platform-create-school-panel">
             <div className="panel-head"><div><div className="panel-title">{t("addSchool")}</div><div className="panel-subtitle">{t("createSchoolAdmin")}</div></div><Plus size={16} /></div>
             <form className="platform-form" onSubmit={(event) => void createSchool(event)}>
               <div className="platform-fields">
@@ -1069,10 +1114,47 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
               <button type="submit" className="button button-primary" disabled={busy}><Plus size={14} />{busy ? t("creating") : t("createSchool")}</button>
             </form>
           </section>
-        </div>
-
       </div>}
-      {activeTab === "branding" && <div className="platform-workspace-grid"><section className="panel platform-panel platform-branding-panel">
+      {activeTab === "customization" && <div className="platform-customization-layout">
+        <section className="panel platform-panel platform-customization-panel">
+          <div className="panel-head"><div><div className="panel-title">{t("customization")}</div><div className="panel-subtitle">{t("customizationHelp")}</div></div><Palette size={16} /></div>
+          <form className="platform-form" onSubmit={(event) => void saveCustomization(event)}>
+            <div className="customization-section-head"><strong>{t("palette")}</strong><button type="button" className="button" onClick={() => setCustomizationDraft((current) => ({ ...current, palette: DEFAULT_PLATFORM_CUSTOMIZATION.palette }))}><RotateCcw size={13} />{t("resetPalette")}</button></div>
+            <div className="platform-palette-grid" role="group" aria-label={t("palette")}>
+              {PLATFORM_PALETTES.map((palette) => <button key={palette.id} type="button" className={`platform-palette-option ${customizationDraft.palette === palette.id ? "selected" : ""}`}
+                aria-pressed={customizationDraft.palette === palette.id} onClick={() => setCustomizationDraft((current) => ({ ...current, palette: palette.id }))}>
+                <span className="platform-palette-swatches" aria-hidden="true"><i style={{ backgroundColor: palette.primary }} /><i style={{ backgroundColor: palette.soft }} /><i style={{ backgroundColor: palette.border }} /></span>
+                <span>{palette.label}</span>
+              </button>)}
+            </div>
+            <div className="platform-fields platform-customization-fields">
+              <fieldset className="platform-choice-field"><legend><Type size={14} />{t("fontSize")}</legend>
+                {(["compact", "normal", "large"] as const).map((scale) => <button key={scale} type="button" className={`button ${customizationDraft.fontScale === scale ? "button-primary" : ""}`}
+                  aria-pressed={customizationDraft.fontScale === scale} onClick={() => setCustomizationDraft((current) => ({ ...current, fontScale: scale }))}>{t(`fontScale_${scale}`)}</button>)}
+              </fieldset>
+              <label className="field"><span>{t("defaultPlan")}</span><select value={customizationDraft.defaultPlan} onChange={(event) => {
+                const plan = event.target.value as PlatformCustomization["defaultPlan"];
+                const quotas = plan === "starter" ? { maxBooks: 200, maxMembers: 100, maxStorageMb: 1024 }
+                  : plan === "plus" ? { maxBooks: 5000, maxMembers: 2500, maxStorageMb: 25600 }
+                    : DEFAULT_PLATFORM_CUSTOMIZATION;
+                setCustomizationDraft((current) => ({ ...current, defaultPlan: plan, maxBooks: quotas.maxBooks, maxMembers: quotas.maxMembers, maxStorageMb: quotas.maxStorageMb }));
+              }}><option value="starter">{t("planStarter")}</option><option value="standard">{t("planStandard")}</option><option value="plus">{t("planPlus")}</option></select></label>
+              {([
+                ["maxBooks", "maxBooks"], ["maxMembers", "maxMembers"], ["maxStorageMb", "maxStorageMb"],
+              ] as const).map(([key, label]) => <label className="field" key={key}><span>{t(label)}</span><input type="number" min={key === "maxStorageMb" ? 64 : 1} step="1" value={customizationDraft[key]}
+                onChange={(event) => setCustomizationDraft((current) => ({ ...current, [key]: Math.max(0, Number(event.target.value)) }))} /></label>)}
+            </div>
+            <div className="platform-preview-wrap">
+              <strong>{t("livePreview")}</strong><div className="platform-live-preview"><span className="preview-brand">{PLATFORM_NAME}</span>
+                <span className="preview-card">{t("previewCard")}</span><span className="preview-badge">{t("active")}</span>
+                <button type="button" className="button button-primary">{t("previewButton")}</button>
+                <input aria-label={t("previewInput")} placeholder={t("previewInput")} />
+              </div>
+            </div>
+            <button type="submit" className="button button-primary" disabled={busy}><Check size={14} />{busy ? t("saving") : t("saveCustomization")}</button>
+          </form>
+        </section>
+        <section className="panel platform-panel platform-branding-panel">
           <div className="panel-head"><div><div className="panel-title">{t("globalBrandingLanding")}</div><div className="panel-subtitle">{t("globalBrandingHelp")}</div></div><SlidersHorizontal size={16} /></div>
           <form className="platform-form platform-settings-form" onSubmit={(event) => void saveSettings(event)}>
             <label className="platform-logo-upload">
@@ -1083,25 +1165,36 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
             </label>
             <div className="platform-fields">
               {([
-                ["libraryName", "platformName"], ["appTitle", "applicationTitle"], ["landingTitle", "heroTitle"],
-                ["heroSubtitle", "heroSubtitleLabel"], ["aboutTitle", "aboutSectionTitle"], ["featuresTitle", "featuresSectionTitle"],
-                ["catalogTitle", "catalogSectionTitle"], ["contactTitle", "contactSectionTitle"], ["contactPhone", "contactPhone"],
-                ["contactEmail", "contactEmail"], ["footerCopyright", "footerCopyright"], ["announcement", "announcementBanner"],
+                ["libraryName", "platformName"], ["appTitle", "applicationTitle"],
+                ["contactPhone", "contactPhone"], ["contactEmail", "contactEmail"], ["footerCopyright", "footerCopyright"],
               ] as const).map(([key, label]) => <label className="field" key={key}><span>{t(label)}</span>
-                {["heroSubtitle", "announcement"].includes(key) ? <textarea rows={key === "announcement" ? 2 : 3} value={settingsDraft[key]} onChange={(event) => updateSetting(key, event.target.value)} /> :
-                  <input type={key === "contactEmail" ? "email" : "text"} value={key === "libraryName" ? PLATFORM_NAME : settingsDraft[key]} disabled={key === "libraryName"} onChange={(event) => updateSetting(key, event.target.value)} />}
+                <input type={key === "contactEmail" ? "email" : "text"} value={key === "libraryName" ? PLATFORM_NAME : settingsDraft[key]} disabled={key === "libraryName"} onChange={(event) => updateSetting(key, event.target.value)} />
               </label>)}
-              <label className="field platform-field-wide"><span>{t("aboutSectionText")}</span><textarea rows={3} value={settingsDraft.aboutText} onChange={(event) => updateSetting("aboutText", event.target.value)} /></label>
             </div>
-            <BrandColorEditor title={t("landingPageColors")} colors={settingsDraft.landingColors}
-              onChange={(landingColors) => updateSetting("landingColors", landingColors)}
-              onReset={() => updateSetting("landingColors", DEFAULT_BRAND_COLORS)} t={t} />
-            <BrandColorEditor title={t("loginPageColors")} colors={settingsDraft.loginColors}
-              onChange={(loginColors) => updateSetting("loginColors", loginColors)}
-              onReset={() => updateSetting("loginColors", DEFAULT_BRAND_COLORS)} t={t} />
+            <section className="platform-translation-editor">
+              <div className="customization-section-head"><strong>{t("translationHelper")}</strong><span>{t("translationOfflineNote")}</span></div>
+              {([
+                "landingTitle", "heroSubtitle", "aboutTitle", "aboutText", "featuresTitle", "catalogTitle", "contactTitle", "announcement",
+              ] as const).map((key) => <div className="platform-translation-row" key={key}>
+                <label className="field"><span>{t(key)}</span>{["heroSubtitle", "aboutText", "announcement"].includes(key)
+                  ? <textarea rows={key === "aboutText" ? 2 : 1} value={settingsDraft[key]} onChange={(event) => {
+                    updateSetting(key, event.target.value);
+                    updateTranslation("en", key, event.target.value);
+                  }} />
+                  : <input value={settingsDraft[key]} onChange={(event) => {
+                    updateSetting(key, event.target.value);
+                    updateTranslation("en", key, event.target.value);
+                  }} />}</label>
+                <label className="field"><span>{t("amharic")}</span><textarea rows={1} value={settingsDraft.amharicText[key] || ""} onChange={(event) => updateTranslation("am", key, event.target.value)} /></label>
+                <label className="field"><span>{t("afaanOromo")}</span><textarea rows={1} value={settingsDraft.omText[key] || ""} onChange={(event) => updateTranslation("om", key, event.target.value)} /></label>
+                <button type="button" className="button translation-suggest-button" onClick={() => suggestTranslation(key)}><Languages size={13} />{t("autoTranslate")}</button>
+              </div>)}
+              {translationMessage && <p className="translation-message" role="status">{translationMessage}</p>}
+            </section>
             <button type="submit" className="button button-primary" disabled={busy}><Check size={14} />{busy ? t("saving") : t("saveGlobalSettings")}</button>
           </form>
-        </section></div>}
+        </section>
+      </div>}
       {activeTab === "profile" && <div className="platform-security-grid platform-single-panel">
         <form className="panel platform-panel platform-security-form" onSubmit={(event) => void saveProfile(event)}>
           <div className="panel-head"><div><div className="panel-title">{t("accountProfile")}</div><div className="panel-subtitle">{t("accountProfileHelp")}</div></div><Users size={16} /></div>
@@ -1124,6 +1217,20 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
           </div>
         </form>
       </div>}
+      {deletingTenant && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) { setDeletingTenant(null); setDeleteConfirmation(""); }
+      }}>
+        <section className="modal tenant-delete-modal" role="dialog" aria-modal="true" aria-labelledby="tenant-delete-title" aria-describedby="tenant-delete-warning">
+          <div className="modal-head"><div className="modal-title" id="tenant-delete-title">{t("deleteSchool")}</div><button type="button" className="row-action" aria-label={t("close")} disabled={busy} onClick={() => { setDeletingTenant(null); setDeleteConfirmation(""); }}><X size={15} /></button></div>
+          <form className="platform-form" onSubmit={(event) => void deleteTenant(event)}>
+            <p id="tenant-delete-warning" className="tenant-delete-warning">{t("deleteSchoolWarning", { name: deletingTenant.name })}</p>
+            <p className="tenant-delete-sms-note">{t("deleteSchoolSmsWarning")}</p>
+            <label className="field"><span>{t("typeSchoolName", { name: deletingTenant.name })}</span><input autoFocus value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value)} autoComplete="off" /></label>
+            <div className="modal-actions"><button type="button" className="button" disabled={busy} onClick={() => { setDeletingTenant(null); setDeleteConfirmation(""); }}>{t("cancel")}</button>
+              <button type="submit" className="button button-danger" disabled={busy || deleteConfirmation !== deletingTenant.name}><Trash2 size={14} />{busy ? t("deletingSchool") : t("deleteSchool")}</button></div>
+          </form>
+        </section>
+      </div>}
       <footer className="platform-footer">{settingsDraft.footerCopyright}</footer>
     </div>
   </main>;
@@ -1131,7 +1238,7 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
 
 function App() {
   const { t } = useTranslation();
-  const { settings: librarySettings, setSettings: setLibrarySettings, setLanguage, saveSettings, changeAdminPassword } = useSettings();
+  const { settings: librarySettings, setSettings: setLibrarySettings, customization, savePlatformCustomization, setLanguage, saveSettings, changeAdminPassword } = useSettings();
   const [token, setToken] = useState(() => localStorage.getItem("library-token"));
   const [currentUser, setCurrentUser] = useState<Account | null>(savedAccount);
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem("library-theme") === "dark");
@@ -1226,6 +1333,19 @@ function App() {
     document.documentElement.classList.toggle("dark", darkMode);
     localStorage.setItem("library-theme", darkMode ? "dark" : "light");
   }, [darkMode]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const palette = PLATFORM_PALETTES.find(({ id }) => id === customization.palette) ?? PLATFORM_PALETTES[0];
+    root.dataset.palette = palette.id;
+    root.dataset.fontScale = customization.fontScale;
+    root.style.setProperty("--ui-accent", palette.primary);
+    root.style.setProperty("--ui-accent-text", contrastingText(palette.primary));
+    root.style.setProperty("--ui-soft", palette.soft);
+    root.style.setProperty("--ui-border", palette.border);
+    root.style.setProperty("--ui-dark-soft", palette.darkSoft);
+    root.style.setProperty("--ui-dark-border", palette.darkBorder);
+  }, [customization.fontScale, customization.palette]);
 
   useEffect(() => {
     const handleOnline = () => setOnline(true);
@@ -1491,9 +1611,7 @@ function App() {
       setLoginPage(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
     };
-    if (!loginPage) return <LandingPage settings={librarySettings} onLogin={openLogin}
-      installControl={<InstallAppControl t={t} />}
-      darkMode={darkMode} onToggleTheme={() => setDarkMode((enabled) => !enabled)} />;
+    if (!loginPage) return <LandingPage settings={librarySettings} onLogin={openLogin} />;
     return <Login onBackToLanding={() => {
       window.history.replaceState({}, "", "/");
       setLoginPage(false);
@@ -1505,7 +1623,10 @@ function App() {
 
   if (currentUser.role === "SUPER_ADMIN" && !activeTenantId) return <PlatformAdminDashboard
     settings={librarySettings}
+    customization={customization}
     account={currentUser}
+    darkMode={darkMode}
+    onToggleTheme={() => setDarkMode((enabled) => !enabled)}
     onAccountUpdate={(account) => { localStorage.setItem("library-user", JSON.stringify(account)); setCurrentUser(account); }}
     onSaveSettings={async (nextSettings) => {
       const saved = await api.put<LibrarySettings>("/platform/settings", nextSettings);
@@ -1513,6 +1634,7 @@ function App() {
       await setLanguage(saved.defaultLanguage);
       return saved;
     }}
+    onSaveCustomization={savePlatformCustomization}
     onUploadLogo={(file) => uploadLibraryLogo(file, "/platform/upload")}
     onSwitchTenant={enterTenant}
     onSignOut={signOut}
@@ -2530,10 +2652,13 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
   }, [passwordModalOpen, passwordBusy]);
 
   useEffect(() => {
+    const loadCatalog = tab === "catalog" || tab === "digitalMedia";
+    const loadMedia = tab === "dashboard" || tab === "catalog" || tab === "digitalMedia";
+    if (!loadCatalog && !loadMedia) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      setLoading((state) => ({ ...state, catalog: true }));
-      setLoading((state) => ({ ...state, media: true }));
+      if (loadCatalog) setLoading((state) => ({ ...state, catalog: true }));
+      if (loadMedia) setLoading((state) => ({ ...state, media: true }));
       const params = new URLSearchParams();
       if (query.trim()) params.set("search", query.trim());
       const search = params.toString();
@@ -2542,25 +2667,34 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         booksParams.set("category", catalogCategoryFilter);
       }
       void Promise.all([
-        api.get<Row[]>(`/books?${booksParams.toString()}`),
-        api.get<Row[]>(`/exam-sheets?${search}`),
-        api.get<Row[]>(`/media?${search}`),
+        loadCatalog ? api.get<Row[]>(`/books?${booksParams.toString()}`) : Promise.resolve(null),
+        loadCatalog ? api.get<Row[]>(`/exam-sheets?${search}`) : Promise.resolve(null),
+        loadMedia ? api.get<Row[]>(`/media?${search}`) : Promise.resolve(null),
       ]).then(([bookResults, examSheetResults, mediaResults]) => {
-        if (!cancelled) {
-          setBooks(bookResults);
+        if (cancelled) return;
+        if (bookResults) setBooks(bookResults);
+        if (examSheetResults) {
           setExamSheets(examSheetResults);
-          setMedia(mediaResults);
+          setExamSheetCategories([...new Set(examSheetResults.map((sheet) => toText(sheet.category).trim()).filter(Boolean))]
+            .sort((left, right) => left.localeCompare(right)));
         }
+        if (mediaResults) setMedia(mediaResults);
       }).catch((cause: unknown) => {
         if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline"));
       }).finally(() => {
-        if (!cancelled) setLoading((state) => ({ ...state, catalog: false, media: false }));
+        if (cancelled) return;
+        setLoading((state) => ({
+          ...state,
+          ...(loadCatalog ? { catalog: false } : {}),
+          ...(loadMedia ? { media: false } : {}),
+        }));
       });
     }, 200);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [query, catalogCategoryFilter, catalogTypeFilter, t]);
+  }, [tab, query, catalogCategoryFilter, catalogTypeFilter, t]);
 
   useEffect(() => {
+    if (tab !== "catalog") return;
     let cancelled = false;
     void api.get<string[]>("/books/categories").then((categories) => {
       if (!cancelled) setBookCategories(categories);
@@ -2568,42 +2702,29 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline"));
     });
     return () => { cancelled = true; };
-  }, [t]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void api.get<Row[]>("/exam-sheets").then((sheets) => {
-      if (cancelled) return;
-      const categories = [...new Set(sheets.map((sheet) => toText(sheet.category).trim()).filter(Boolean))]
-        .sort((left, right) => left.localeCompare(right));
-      setExamSheetCategories(categories);
-    }).catch((cause: unknown) => {
-      if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline"));
-    });
-    return () => { cancelled = true; };
-  }, [t]);
+  }, [tab, t]);
 
   useEffect(() => {
     let cancelled = false;
     const loadPortalData = async () => {
-      const loaders = [
-        api.get<Row[]>("/portal/loans").then((result) => { if (!cancelled) setLoans(result); })
+      const loaders: Promise<void>[] = [];
+      if (tab === "dashboard" || tab === "loans") {
+        setLoading((state) => ({ ...state, loans: true }));
+        loaders.push(api.get<Row[]>("/portal/loans").then((result) => { if (!cancelled) setLoans(result); })
           .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline")); })
-          .finally(() => { if (!cancelled) setLoading((state) => ({ ...state, loans: false })); }),
-        api.get<PortalReservation[]>("/portal/reservations").then((result) => { if (!cancelled) setReservations(result); })
+          .finally(() => { if (!cancelled) setLoading((state) => ({ ...state, loans: false })); }));
+      }
+      if (tab === "catalog" || tab === "reservations") {
+        setLoading((state) => ({ ...state, reservations: true }));
+        loaders.push(api.get<PortalReservation[]>("/portal/reservations").then((result) => { if (!cancelled) setReservations(result); })
           .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline")); })
-          .finally(() => { if (!cancelled) setLoading((state) => ({ ...state, reservations: false })); }),
-      ];
-      if (user.patronType === "TEACHER") {
-        loaders.push(api.get<ActivityAudit[]>("/portal/video-reservation-notifications")
-          .then((result) => { if (!cancelled) setVideoReservationNotifications(result); })
-          .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline")); }));
+          .finally(() => { if (!cancelled) setLoading((state) => ({ ...state, reservations: false })); }));
       }
       await Promise.all(loaders);
     };
     void loadPortalData();
     return () => { cancelled = true; };
-  }, [t, user.patronType]);
+  }, [tab, t]);
 
   useEffect(() => {
     if (tab !== "notifications") return;
@@ -4079,7 +4200,7 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
     }
   }
 
-  return <>
+  return <div className="settings-page-layout">
     <section className="panel settings-form" aria-labelledby="admin-settings-welcome">
       <div className="settings-body">
         <div className="eyebrow">{libraryName} · {t("adminSettings")}</div>
@@ -4087,7 +4208,8 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
         <p className="page-description">{t("welcomeSub")}</p>
       </div>
     </section>
-    <form className="panel settings-form" onSubmit={save}>
+    <div className="settings-grid">
+    <form className="panel settings-form settings-general-card" onSubmit={save}>
       <div className="panel-head"><div>      <div className="panel-title">{t("settings")}</div><div className="panel-subtitle">{t("settingsDescription")}</div></div><ShieldCheck size={16} color="#67957f" /></div>
       <div className="settings-body">
       <section className="settings-section">
@@ -4188,11 +4310,12 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
         <div className="settings-actions"><button className="button button-primary" disabled={busy}><Check size={13} />{t("savePassword")}</button></div>
       </div>
     </form>
-    <section className="panel settings-custom-fields">
+    <section className="panel settings-custom-fields settings-grid-wide">
       <div className="panel-head"><div><div className="panel-title">{t("customForms")}</div><div className="panel-subtitle">{t("configureFields")}</div></div><button className="button button-primary" onClick={onAdd}><Plus size={13} />{t("addField")}</button></div>
       {loading ? <div className="loading-state">{t("loading")}</div> : fields.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>{t("id")}</th><th>{t("fieldLabel")}</th><th>{t("fieldType")}</th><th>{t("entity")}</th><th>{t("requiredField")}</th><th>{t("actions")}</th></tr></thead><tbody>{fields.map((field) => <tr key={field.id || field.key}><td>{field.id || field.key}</td><td>{i18n.language === "am" ? field.labelAm || field.label : field.label}</td><td>{t(`field${field.type.charAt(0).toUpperCase()}${field.type.slice(1)}`)}</td><td>{field.entity || "—"}</td><td>{field.required ? t("yes") : t("no")}</td><td><button className="row-action" onClick={() => onEdit(field)} aria-label={t("edit")}><Settings size={14} /></button><button className="row-action" onClick={() => onRemove(field.id || field.key)} aria-label={t("delete")}><Trash2 size={14} /></button></td></tr>)}</tbody></table></div> : <div className="empty-state">{t("noRecords")}</div>}
     </section>
-  </>;
+    </div>
+  </div>;
 }
 
 export default App;

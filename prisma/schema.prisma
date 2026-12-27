@@ -381,6 +381,10 @@ model Tenant {
   id                String             @id @default(cuid())
   slug              String             @unique
   name              String
+  plan              String             @default("standard")
+  bookQuota         Int                @default(1000)
+  memberQuota       Int                @default(500)
+  storageQuotaMb    Int                @default(5120)
   city              String             @default("")
   region            String             @default("")
   contactEmail      String             @default("")
@@ -406,6 +410,17 @@ model Tenant {
   customFields      CustomField[]
   auditLogs         AuditLog[]
   pushSubscriptions PushSubscription[]
+}
+
+model PlatformCustomization {
+  id           String   @id @default("global")
+  palette      String   @default("forest")
+  fontScale    String   @default("normal")
+  defaultPlan  String   @default("standard")
+  maxBooks     Int      @default(1000)
+  maxMembers   Int      @default(500)
+  maxStorageMb Int      @default(5120)
+  updatedAt    DateTime @updatedAt
 }
 
 model GradeSection {

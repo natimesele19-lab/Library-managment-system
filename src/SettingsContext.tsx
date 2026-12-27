@@ -43,7 +43,7 @@ export type LibrarySettings = {
 };
 
 export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
-  libraryName: PLATFORM_NAME,
+  libraryName: "Yeka D/M/K/Mihret School",
   appTitle: "Library Management",
   logoUrl: "",
   landingTitle: "A brighter way to discover your next favorite book.",

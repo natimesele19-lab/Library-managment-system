@@ -515,6 +515,9 @@ function InstallAppControl({ t }: { t: (key: string) => string }) {
     (navigator as Navigator & { standalone?: boolean }).standalone === true);
   const [online, setOnline] = useState(navigator.onLine);
   const [showHelp, setShowHelp] = useState(false);
+  const [installError, setInstallError] = useState("");
+  const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
   useEffect(() => {
     const handleInstallPrompt = (event: Event) => {
@@ -541,14 +544,20 @@ function InstallAppControl({ t }: { t: (key: string) => string }) {
   }, []);
 
   async function install() {
+    setInstallError("");
     if (!installPrompt) {
-      setShowHelp((visible) => !visible);
+      setShowHelp(true);
       return;
     }
-    await installPrompt.prompt();
-    const choice = await installPrompt.userChoice;
-    setInstallPrompt(null);
-    if (choice.outcome === "accepted") setInstalled(true);
+    try {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      setInstallPrompt(null);
+      if (choice.outcome === "accepted") setInstalled(true);
+    } catch (cause) {
+      setInstallError(cause instanceof Error ? cause.message : t("installFailed"));
+      setShowHelp(true);
+    }
   }
 
   return <div className="pwa-controls">
@@ -556,16 +565,25 @@ function InstallAppControl({ t }: { t: (key: string) => string }) {
       <Download size={13} /><span>{t("installApp")}</span>
     </button>}
     {!online && <span className="pwa-offline" role="status"><WifiOff size={13} />{t("offlineStatus")}</span>}
-    {showHelp && !installed && <span className="pwa-install-help" role="status">{t("installHelp")}</span>}
+    {showHelp && !installed && <div className="pwa-install-backdrop" onClick={() => setShowHelp(false)}>
+      <section className="pwa-install-dialog" role="dialog" aria-modal="true" aria-labelledby="pwa-install-title"
+        onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") setShowHelp(false); }}>
+        <button type="button" className="pwa-install-close" aria-label={t("close")} onClick={() => setShowHelp(false)}><X size={17} /></button>
+        <div className="pwa-install-dialog-icon"><Download size={20} /></div>
+        <h2 id="pwa-install-title">{t("installApp")}</h2>
+        <p>{isIos ? t("installIOSHelp") : /Android/i.test(navigator.userAgent) ? t("installAndroidHelp") : t("installDesktopHelp")}</p>
+        {installError && <p className="notice" role="alert">{installError}</p>}
+        <button type="button" className="button button-primary" onClick={() => setShowHelp(false)}>{t("close")}</button>
+      </section>
+    </div>}
   </div>;
 }
 
-function Login({ onLogin, logoUrl, colors }: {
-  onLogin: (token: string, user: Account) => void; logoUrl: string; colors: BrandColors;
+function Login({ onLogin, onBackToLanding, logoUrl, colors }: {
+  onLogin: (token: string, user: Account) => void; onBackToLanding: () => void; logoUrl: string; colors: BrandColors;
 }) {
   const { t } = useTranslation();
   type LoginView = "login" | "firstChange" | "resetRequest" | "resetVerify" | "resetPassword";
-  const [mode, setMode] = useState<"staff" | "member">("staff");
   const [view, setView] = useState<LoginView>("login");
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -585,7 +603,7 @@ function Login({ onLogin, logoUrl, colors }: {
     setError("");
     try {
       if (view === "login") {
-        const result = await api.post<{ token?: string; user?: Account; mustChangePassword?: boolean; setupToken?: string }>("/auth/login", { identifier, password, mode });
+        const result = await api.post<{ token?: string; user?: Account; mustChangePassword?: boolean; setupToken?: string }>("/auth/login", { identifier, password });
         if (result.mustChangePassword && result.setupToken) {
           setSetupToken(result.setupToken);
           setView("firstChange");
@@ -664,16 +682,18 @@ function Login({ onLogin, logoUrl, colors }: {
     <div className="login-grid-overlay" aria-hidden="true" />
     <div className="login-layout">
       <section className="login-form-panel" aria-labelledby="login-form-title">
-        <a className="login-back-link" href="/"><ArrowLeft size={14} />{t("backToLanding")}</a>
         <form className="login-card" onSubmit={submit}>
-          <div className="login-form-mark"><span className="login-logo">{logoUrl ? <img src={secureFileUrl(logoUrl)} alt="" /> : <LibraryBig size={19} />}</span><span><strong>{PLATFORM_NAME}</strong><small>{t("signInAs")}</small></span></div>
+          <div className="login-form-mark">
+            <button type="button" className="login-logo-home" aria-label={t("loginLogoHome")} title={t("loginLogoHome")} onClick={onBackToLanding}>
+              {logoUrl ? <img src={secureFileUrl(logoUrl)} alt="" /> : <LibraryBig size={19} />}
+            </button>
+            <span><strong>{PLATFORM_NAME}</strong><small>{t("signInAs")}</small></span>
+            <InstallAppControl t={t} />
+          </div>
           <h2 id="login-form-title" className="page-title">{title}</h2>
           {view === "login" ? <>
-            <div className="login-modes" role="tablist" aria-label={t("signInAs")}>
-              <button type="button" role="tab" aria-selected={mode === "staff"} className={`login-mode ${mode === "staff" ? "active" : ""}`} onClick={() => { setMode("staff"); setIdentifier(""); setError(""); }}>{t("adminLogin")}</button>
-              <button type="button" role="tab" aria-selected={mode === "member"} className={`login-mode ${mode === "member" ? "active" : ""}`} onClick={() => { setMode("member"); setIdentifier(""); setError(""); }}>{t("memberLogin")}</button>
-            </div>
-            <div className="field" style={{ marginBottom: 15 }}><label htmlFor="login-identifier">{t(mode === "member" ? "memberCodeOrEmail" : "emailOrPhone")}</label><input id="login-identifier" type="text" autoComplete="username" placeholder={t(mode === "member" ? "memberCodeOrEmailPlaceholder" : "emailOrPhonePlaceholder")} required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></div>
+            <p className="login-help">{t("unifiedLoginHelp")}</p>
+            <div className="field" style={{ marginBottom: 15 }}><label htmlFor="login-identifier">{t("unifiedLoginIdentifier")}</label><input id="login-identifier" type="text" autoComplete="username" placeholder={t("unifiedLoginPlaceholder")} required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></div>
             <div className="field"><label htmlFor="login-password">{t("password")}</label><input id="login-password" type="password" autoComplete="current-password" placeholder={t("passwordPlaceholder")} required value={password} onChange={(event) => setPassword(event.target.value)} /></div>
           </> : view === "firstChange" ? <>
             <p className="login-help">{t("firstLoginPasswordHelp")}</p>
@@ -939,6 +959,7 @@ function PlatformAdminDashboard({ settings, account, onAccountUpdate, onSaveSett
       </a>
       <div className="platform-top-actions">
         <span className="platform-owner-badge"><ShieldCheck size={14} />{t("platformOwner")}</span>
+        <InstallAppControl t={t} />
         <select className="select-control platform-language-select" aria-label={t("language")} value={i18n.language.split("-")[0]}
           onChange={(event) => { void i18n.changeLanguage(event.target.value); }}>
           <option value="en">{t("english")}</option><option value="am">{t("amharic")}</option><option value="om">{t("afaanOromo")}</option>
@@ -1126,6 +1147,8 @@ function App() {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("library-sidebar-collapsed") === "true");
+  const [overviewExpanded, setOverviewExpanded] = useState(() => localStorage.getItem("library-overview-expanded") !== "false");
+  const [administrationExpanded, setAdministrationExpanded] = useState(() => localStorage.getItem("library-administration-expanded") !== "false");
   const [records, setRecords] = useState<Row[]>([]);
   const [activityRecords, setActivityRecords] = useState<ActivityAudit[]>([]);
   const notificationStorageKey = `library-admin-notifications-cleared:${activeTenantId || currentUser?.tenantId || "default"}:${currentUser?.id || "anonymous"}`;
@@ -1180,6 +1203,17 @@ function App() {
       window.removeEventListener("keydown", closeOnEscape);
     };
   }, [profileMenuOpen]);
+
+  useEffect(() => {
+    const group = navItems.find((item) => item.page === page)?.section;
+    if (group === "main" && !overviewExpanded) {
+      setOverviewExpanded(true);
+      localStorage.setItem("library-overview-expanded", "true");
+    } else if (group === "manage" && !administrationExpanded) {
+      setAdministrationExpanded(true);
+      localStorage.setItem("library-administration-expanded", "true");
+    }
+  }, [page]);
 
   useEffect(() => {
     const tenantAdminActive = Boolean(token && currentUser && (
@@ -1458,8 +1492,13 @@ function App() {
       window.scrollTo({ top: 0, behavior: "smooth" });
     };
     if (!loginPage) return <LandingPage settings={librarySettings} onLogin={openLogin}
+      installControl={<InstallAppControl t={t} />}
       darkMode={darkMode} onToggleTheme={() => setDarkMode((enabled) => !enabled)} />;
-    return <Login logoUrl={librarySettings.logoUrl} colors={librarySettings.loginColors}
+    return <Login onBackToLanding={() => {
+      window.history.replaceState({}, "", "/");
+      setLoginPage(false);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }} logoUrl={librarySettings.logoUrl} colors={librarySettings.loginColors}
       onLogin={(value, account) => { setApiTenantId(account.role === "SUPER_ADMIN" ? null : account.tenantId ?? null); setActiveTenantId(null); window.history.replaceState({}, "", "/"); setLoginPage(false); setToken(value); setCurrentUser(account); }} />;
   }
   if (sessionLoading || !currentUser) return <div className="loading-state">{t("loading")}</div>;
@@ -1739,15 +1778,17 @@ function App() {
     }
   }
 
-  async function saveLibrarySettings(next: LibrarySettings) {
+  async function saveLibrarySettings(next: LibrarySettings): Promise<boolean> {
     setBusy(true);
     setError("");
     try {
       const savedSettings = await saveSettings(next);
       setLibrarySettings(savedSettings);
       setSuccess(t("settingsSaved"));
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to save library settings.");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -2143,8 +2184,15 @@ function App() {
           {sidebarCollapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
         </button>
       </div>
-      <div className="nav-caption">{t("overview")}</div>
-      <nav className="nav-list">
+      <button type="button" className="nav-caption nav-group-toggle" aria-expanded={overviewExpanded} aria-controls="overview-navigation"
+        onClick={() => {
+          const next = !overviewExpanded;
+          setOverviewExpanded(next);
+          localStorage.setItem("library-overview-expanded", String(next));
+        }}>
+        <span>{t("overview")}</span>{overviewExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+      </button>
+      <nav className="nav-list" id="overview-navigation" hidden={!overviewExpanded}>
         {navItems.filter((item) => item.section === "main" && (item.page !== "settings" || currentUser.role === "ADMIN")).map((item) => {
           const Icon = item.icon;
           return <button key={item.page} className={`nav-item ${page === item.page ? "active" : ""}`} title={t(item.label)} aria-label={t(item.label)} onClick={() => { setPage(item.page); setMenuOpen(false); setQuery(""); setSelectedIds([]); setStatusFilter("ALL"); setMediaCategoryFilter("ALL"); }}>
@@ -2152,8 +2200,16 @@ function App() {
           </button>;
         })}
       </nav>
-      <div className="nav-caption sidebar-administration-caption" style={{ marginTop: 18 }}>{t("adminSettings")}</div>
-      <nav className="nav-list">
+      <button type="button" className="nav-caption nav-group-toggle sidebar-administration-caption" style={{ marginTop: 18 }}
+        aria-expanded={administrationExpanded} aria-controls="administration-navigation"
+        onClick={() => {
+          const next = !administrationExpanded;
+          setAdministrationExpanded(next);
+          localStorage.setItem("library-administration-expanded", String(next));
+        }}>
+        <span>{t("adminSettings")}</span>{administrationExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+      </button>
+      <nav className="nav-list" id="administration-navigation" hidden={!administrationExpanded}>
         {navItems.filter((item) => item.section === "manage" &&
           (item.page !== "idCards" || currentUser.role === "ADMIN") &&
           (item.page !== "borrowerSummary" || currentUser.role === "ADMIN" || (currentUser.role === "SUPER_ADMIN" && Boolean(activeTenantId)))).map((item) => {
@@ -2238,6 +2294,7 @@ function App() {
         {page === "videoReservations" && <VideoReservationsPage isAdmin user={currentUser} />}
         {page === "settings" && <SettingsPage fields={customFields} loading={loading} t={t} settings={librarySettings} libraryName={librarySettings.libraryName} busy={busy} onSave={saveLibrarySettings}
           onChangeLanguage={setLanguage} onChangePassword={changePassword} onUploadLogo={uploadLibraryLogo}
+          onNavigate={setPage}
           onAdd={() => { setEditingField(null); setForm({}); setModal("field"); }}
           onEdit={(field) => { setEditingField(field); setForm({ label: field.label, labelAm: field.labelAm || "", type: field.type, entity: field.entity || "BOOK", required: String(Boolean(field.required)) }); setModal("field"); }}
           onRemove={removeCustomField} />}
@@ -2313,10 +2370,10 @@ function App() {
   </div>;
 }
 
-function FieldInput({ label, name, value, onChange, type = "text", step, min, required, placeholder, minLength, maxLength, autoComplete }: {
-  label: string; name: string; value: string; type?: string; step?: string; min?: number; required?: boolean; placeholder?: string; minLength?: number; maxLength?: number; autoComplete?: string; onChange: (value: string) => void;
+function FieldInput({ label, name, value, onChange, type = "text", step, min, max, required, placeholder, minLength, maxLength, autoComplete }: {
+  label: string; name: string; value: string; type?: string; step?: string; min?: number; max?: number; required?: boolean; placeholder?: string; minLength?: number; maxLength?: number; autoComplete?: string; onChange: (value: string) => void;
 }) {
-  return <div className="field"><label htmlFor={`field-${name}`}>{label}</label><input id={`field-${name}`} type={type} step={step} min={min} value={value} required={required} minLength={minLength} maxLength={maxLength} autoComplete={autoComplete} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /></div>;
+  return <div className="field"><label htmlFor={`field-${name}`}>{label}</label><input id={`field-${name}`} type={type} step={step} min={min} max={max} value={value} required={required} minLength={minLength} maxLength={maxLength} autoComplete={autoComplete} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /></div>;
 }
 
 class PageErrorBoundary extends Component<{ children: ReactNode; t: (key: string) => string }, { hasError: boolean }> {
@@ -3830,16 +3887,97 @@ function Reports({ stats, loading, libraryName, month, onMonthChange, t }: {
   </>;
 }
 
-function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave, onAdd, onEdit, onRemove, onChangeLanguage, onChangePassword, onUploadLogo }: {
+type LocalOperationsSettings = {
+  defaultLoanDays: number;
+  maxActiveLoans: number;
+  gracePeriodDays: number;
+  reservationApproval: "manual" | "automatic";
+  overdueAlerts: boolean;
+  pushNotifications: boolean;
+  smsNotifications: boolean;
+  emailNotifications: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+  ethiopianCalendar: boolean;
+  currencyFormat: "ETB" | "BIRR";
+  timezone: string;
+};
+
+const DEFAULT_LOCAL_OPERATIONS_SETTINGS: LocalOperationsSettings = {
+  defaultLoanDays: 14,
+  maxActiveLoans: 3,
+  gracePeriodDays: 0,
+  reservationApproval: "manual",
+  overdueAlerts: true,
+  pushNotifications: true,
+  smsNotifications: true,
+  emailNotifications: false,
+  quietHoursStart: "21:00",
+  quietHoursEnd: "07:00",
+  ethiopianCalendar: true,
+  currencyFormat: "ETB",
+  timezone: "Africa/Addis_Ababa",
+};
+
+function readLocalOperationsSettings(): LocalOperationsSettings {
+  const stored = localStorage.getItem("library-operations-settings");
+  if (!stored) return { ...DEFAULT_LOCAL_OPERATIONS_SETTINGS };
+  let value: unknown;
+  try {
+    value = JSON.parse(stored) as unknown;
+  } catch {
+    return { ...DEFAULT_LOCAL_OPERATIONS_SETTINGS };
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { ...DEFAULT_LOCAL_OPERATIONS_SETTINGS };
+  const source = value as Partial<LocalOperationsSettings>;
+  const readNumber = (key: "defaultLoanDays" | "maxActiveLoans" | "gracePeriodDays", min: number, max: number) => {
+    const candidate = source[key];
+    return typeof candidate === "number" && Number.isInteger(candidate) && candidate >= min && candidate <= max
+      ? candidate
+      : DEFAULT_LOCAL_OPERATIONS_SETTINGS[key];
+  };
+  const readBoolean = (key: "overdueAlerts" | "pushNotifications" | "smsNotifications" | "emailNotifications" | "ethiopianCalendar") => {
+    const candidate = source[key];
+    return typeof candidate === "boolean" ? candidate : DEFAULT_LOCAL_OPERATIONS_SETTINGS[key];
+  };
+  const readTime = (key: "quietHoursStart" | "quietHoursEnd") => {
+    const candidate = source[key];
+    return typeof candidate === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(candidate)
+      ? candidate
+      : DEFAULT_LOCAL_OPERATIONS_SETTINGS[key];
+  };
+  return {
+    defaultLoanDays: readNumber("defaultLoanDays", 1, 365),
+    maxActiveLoans: readNumber("maxActiveLoans", 1, 100),
+    gracePeriodDays: readNumber("gracePeriodDays", 0, 365),
+    reservationApproval: source.reservationApproval === "automatic" ? "automatic" : "manual",
+    overdueAlerts: readBoolean("overdueAlerts"),
+    pushNotifications: readBoolean("pushNotifications"),
+    smsNotifications: readBoolean("smsNotifications"),
+    emailNotifications: readBoolean("emailNotifications"),
+    quietHoursStart: readTime("quietHoursStart"),
+    quietHoursEnd: readTime("quietHoursEnd"),
+    ethiopianCalendar: readBoolean("ethiopianCalendar"),
+    currencyFormat: source.currencyFormat === "BIRR" ? "BIRR" : "ETB",
+    timezone: source.timezone === "UTC" ? "UTC" : "Africa/Addis_Ababa",
+  };
+}
+
+function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave, onAdd, onEdit, onRemove, onChangeLanguage, onChangePassword, onUploadLogo, onNavigate }: {
   fields: FormField[]; loading: boolean; t: (key: string) => string; settings: LibrarySettings; busy: boolean;
   libraryName: string;
-  onSave: (settings: LibrarySettings) => Promise<void>; onAdd: () => void;
+  onSave: (settings: LibrarySettings) => Promise<boolean>; onAdd: () => void;
   onEdit: (field: FormField) => void; onRemove: (id: string) => void;
   onChangeLanguage: (language: "en" | "am" | "om") => Promise<void>;
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
   onUploadLogo: (file: File) => Promise<string>;
+  onNavigate: (page: Page) => void;
 }) {
   const [draft, setDraft] = useState(settings);
+  const [operations, setOperations] = useState<LocalOperationsSettings>(readLocalOperationsSettings);
+  const [operationsStatus, setOperationsStatus] = useState("");
+  const [operationsError, setOperationsError] = useState("");
+  const [settingsStatus, setSettingsStatus] = useState("");
   const [translations, setTranslations] = useState<{ key: string; english: string; amharic: string; oromo: string }[]>([]);
   const [translationError, setTranslationError] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
@@ -3861,6 +3999,7 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
 
   async function save(event: FormEvent) {
     event.preventDefault();
+    setSettingsStatus("");
     const englishText: Record<string, string> = settings.englishText.footerNotice
       ? { footerNotice: settings.englishText.footerNotice }
       : {};
@@ -3888,7 +4027,29 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
       if (row.amharic) amharicText[key] = row.amharic;
       if (row.oromo) omText[key] = row.oromo;
     }
-    await onSave({ ...draft, englishText, amharicText, omText });
+    if (await onSave({ ...draft, englishText, amharicText, omText })) setSettingsStatus(t("settingsSaved"));
+  }
+
+  function saveOperations(event: FormEvent) {
+    event.preventDefault();
+    setOperationsError("");
+    try {
+      localStorage.setItem("library-operations-settings", JSON.stringify(operations));
+      setOperationsStatus(t("localPreferencesSaved"));
+    } catch (cause) {
+      setOperationsError(cause instanceof Error ? cause.message : t("settingsSaveFailed"));
+    }
+  }
+
+  function resetOperations() {
+    setOperations({ ...DEFAULT_LOCAL_OPERATIONS_SETTINGS });
+    setOperationsError("");
+    try {
+      localStorage.setItem("library-operations-settings", JSON.stringify(DEFAULT_LOCAL_OPERATIONS_SETTINGS));
+      setOperationsStatus(t("settingsReset"));
+    } catch (cause) {
+      setOperationsError(cause instanceof Error ? cause.message : t("settingsSaveFailed"));
+    }
   }
 
   async function savePassword(event: FormEvent) {
@@ -3929,11 +4090,14 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
     <form className="panel settings-form" onSubmit={save}>
       <div className="panel-head"><div>      <div className="panel-title">{t("settings")}</div><div className="panel-subtitle">{t("settingsDescription")}</div></div><ShieldCheck size={16} color="#67957f" /></div>
       <div className="settings-body">
+      <section className="settings-section">
+        <h2 className="settings-section-title">{t("settingsGeneral")}</h2>
       <div className="form-grid">
-        <FieldInput label={t("institutionName")} name="institution-name" value={draft.libraryName} onChange={(value) => setDraft({ ...draft, libraryName: value })} required />
+        <FieldInput label={t("institutionName")} name="institution-name" value={draft.libraryName} onChange={(value) => setDraft({ ...draft, libraryName: value })} placeholder="Yeka D/M/K/Mihret School" required />
         <FieldInput label={t("finePerDay")} name="fine-per-day" type="number" step="0.01" min={0} value={String(draft.finePerDay)} onChange={(value) => setDraft({ ...draft, finePerDay: Number(value) })} required />
           <div className="field"><label htmlFor="settings-language">{t("language")}</label><select id="settings-language" className="select-control" value={draft.defaultLanguage} onChange={(event) => { const nextLanguage = event.target.value as "en" | "am" | "om"; setDraft({ ...draft, defaultLanguage: nextLanguage }); void onChangeLanguage(nextLanguage); }}><option value="en">{t("english")}</option><option value="am">{t("amharic")}</option><option value="om">{t("afaanOromo")}</option></select></div>
         </div>
+      </section>
         <div className="settings-logo-row">
           <span className="settings-logo-preview">{secureFileUrl(draft.logoUrl) ? <img src={secureFileUrl(draft.logoUrl) || undefined} alt={t("institutionLogo")} /> : <LibraryBig size={20} />}</span>
           <div className="settings-logo-copy"><strong>{t("institutionLogo")}</strong><small>{t("logoUploadHelp")}</small></div>
@@ -3943,6 +4107,7 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
         </div>
         {logoUploadError && <div className="notice" role="alert">{logoUploadError}</div>}
         {draft.logoUrl !== settings.logoUrl && <p className="settings-upload-status">{t(draft.logoUrl ? "logoUploaded" : "logoRemoved")}</p>}
+        <section className="settings-section">
         <div className="settings-translation-heading"><div><div className="panel-title">{t("interfaceText")}</div><div className="panel-subtitle">{t("interfaceTextHelp")}</div></div>
           <button type="button" className="button" onClick={() => setTranslations([...translations, { key: "", english: "", amharic: "", oromo: "" }])}><Plus size={13} />{t("addTranslation")}</button>
         </div>
@@ -3954,9 +4119,63 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
           <FieldInput label={t("afaanOromo")} name={`translation-om-${index}`} value={row.oromo} onChange={(oromo) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, oromo } : entry))} />
           <button type="button" className="row-action translation-remove" aria-label={t("removeTranslation")} title={t("removeTranslation")} onClick={() => setTranslations(translations.filter((_, rowIndex) => rowIndex !== index))}><Trash2 size={14} /></button>
         </div>)}
-        <div className="settings-actions"><button className="button button-primary" disabled={busy}><Check size={13} />{t("saveSettings")}</button></div>
+        </section>
+        {settingsStatus && <p className="settings-save-status" role="status">{settingsStatus}</p>}
+        <div className="settings-actions"><button className="button button-primary" disabled={busy}><Check size={13} />{busy ? t("saving") : t("saveSettings")}</button></div>
       </div>
     </form>
+    <form className="panel settings-form settings-operations-form" onSubmit={saveOperations}>
+      <div className="panel-head"><div><div className="panel-title">{t("academicBorrowingRules")}</div><div className="panel-subtitle">{t("localPreferencesNote")}</div></div><BookOpen size={16} color="#67957f" /></div>
+      <div className="settings-body">
+        <div className="form-grid">
+          <FieldInput label={t("defaultLoanDays")} name="default-loan-days" type="number" min={1} max={365} value={String(operations.defaultLoanDays)} onChange={(value) => setOperations({ ...operations, defaultLoanDays: Number(value) })} required />
+          <FieldInput label={t("maxActiveLoans")} name="max-active-loans" type="number" min={1} max={100} value={String(operations.maxActiveLoans)} onChange={(value) => setOperations({ ...operations, maxActiveLoans: Number(value) })} required />
+          <FieldInput label={t("gracePeriodDays")} name="grace-period-days" type="number" min={0} max={365} value={String(operations.gracePeriodDays)} onChange={(value) => setOperations({ ...operations, gracePeriodDays: Number(value) })} required />
+          <label className="field"><span>{t("reservationApprovalPolicy")}</span><select className="select-control" value={operations.reservationApproval} onChange={(event) => setOperations({ ...operations, reservationApproval: event.target.value as LocalOperationsSettings["reservationApproval"] })}><option value="manual">{t("manualApproval")}</option><option value="automatic">{t("automaticApproval")}</option></select></label>
+        </div>
+        <div className="settings-actions"><button type="submit" className="button button-primary"><Check size={13} />{t("saveSettings")}</button></div>
+      </div>
+    </form>
+    <form className="panel settings-form settings-operations-form" onSubmit={saveOperations}>
+      <div className="panel-head"><div><div className="panel-title">{t("notificationsReminders")}</div><div className="panel-subtitle">{t("localPreferencesNote")}</div></div><Bell size={16} color="#67957f" /></div>
+      <div className="settings-body">
+        <div className="settings-toggle-grid">
+          {([
+            ["overdueAlerts", "overdueAlerts"], ["pushNotifications", "pushNotifications"],
+            ["smsNotifications", "smsNotifications"], ["emailNotifications", "emailNotifications"],
+          ] as const).map(([key, label]) => <label className="settings-toggle" key={key}><span>{t(label)}</span><input type="checkbox" checked={operations[key]} onChange={(event) => setOperations({ ...operations, [key]: event.target.checked })} /></label>)}
+        </div>
+        <div className="form-grid settings-quiet-hours">
+          <FieldInput label={t("quietHoursStart")} name="quiet-hours-start" type="time" value={operations.quietHoursStart} onChange={(value) => setOperations({ ...operations, quietHoursStart: value })} />
+          <FieldInput label={t("quietHoursEnd")} name="quiet-hours-end" type="time" value={operations.quietHoursEnd} onChange={(value) => setOperations({ ...operations, quietHoursEnd: value })} />
+        </div>
+        <div className="settings-actions"><button type="submit" className="button button-primary"><Check size={13} />{t("saveSettings")}</button></div>
+      </div>
+    </form>
+    <form className="panel settings-form settings-operations-form" onSubmit={saveOperations}>
+      <div className="panel-head"><div><div className="panel-title">{t("calendarRegionalFormat")}</div><div className="panel-subtitle">{t("localPreferencesNote")}</div></div><CalendarDays size={16} color="#67957f" /></div>
+      <div className="settings-body">
+        <div className="settings-toggle-grid">
+          <label className="settings-toggle"><span>{t("ethiopianCalendarDisplay")}</span><input type="checkbox" checked={operations.ethiopianCalendar} onChange={(event) => setOperations({ ...operations, ethiopianCalendar: event.target.checked })} /></label>
+        </div>
+        <div className="form-grid">
+          <label className="field"><span>{t("currencyFormat")}</span><select className="select-control" value={operations.currencyFormat} onChange={(event) => setOperations({ ...operations, currencyFormat: event.target.value as LocalOperationsSettings["currencyFormat"] })}><option value="ETB">ETB</option><option value="BIRR">ብር</option></select></label>
+          <label className="field"><span>{t("timezone")}</span><select className="select-control" value={operations.timezone} onChange={(event) => setOperations({ ...operations, timezone: event.target.value })}><option value="Africa/Addis_Ababa">Africa/Addis_Ababa (EAT)</option><option value="UTC">UTC</option></select></label>
+        </div>
+        <div className="settings-actions"><button type="submit" className="button button-primary"><Check size={13} />{t("saveSettings")}</button></div>
+      </div>
+    </form>
+    <section className="panel settings-form settings-operations-form">
+      <div className="panel-head"><div><div className="panel-title">{t("backupExportSystemInfo")}</div><div className="panel-subtitle">{t("auditNote")}</div></div><ShieldCheck size={16} color="#67957f" /></div>
+      <div className="settings-body settings-system-actions">
+        <div><strong>{t("appVersion")}</strong><span>1.0.0</span></div>
+        <button type="button" className="button" onClick={() => onNavigate("reports")}><FileText size={14} />{t("openPdfReports")}</button>
+        <button type="button" className="button" onClick={() => onNavigate("videoReservations")}><Download size={14} />{t("openCsvExports")}</button>
+        <button type="button" className="button" onClick={resetOperations}><RotateCcw size={14} />{t("resetLocalPreferences")}</button>
+        {operationsStatus && <p className="settings-save-status" role="status">{operationsStatus}</p>}
+        {operationsError && <p className="notice" role="alert">{operationsError}</p>}
+      </div>
+    </section>
     <form className="panel settings-form" onSubmit={(event) => void savePassword(event)}>
       <div className="panel-head"><div><div className="panel-title">{t("changePassword")}</div><div className="panel-subtitle">{t("changePasswordHelp")}</div></div><KeyRound size={16} color="#67957f" /></div>
       <div className="settings-body">

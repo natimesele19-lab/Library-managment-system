@@ -43,7 +43,12 @@ button { cursor: pointer; }
 .brand-name { font-family: Georgia, serif; letter-spacing: -.7px; font-size: 22px; font-weight: 700; line-height: 1; color: #23382f; }
 .brand-caption { margin-top: 5px; font-size: 8px; letter-spacing: 1.55px; font-weight: 700; color: #97a39f; }
 .nav-caption { padding: 12px 11px 8px; font-size: 9px; text-transform: uppercase; letter-spacing: 1.25px; color: #a1a8b0; font-weight: 700; }
+.nav-group-toggle { width: 100%; display: flex; align-items: center; justify-content: space-between; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.nav-group-toggle:hover { color: #53675c; }
+.nav-group-toggle:focus-visible { outline: 2px solid #77a18c; outline-offset: -2px; border-radius: 4px; }
+.nav-group-toggle svg { flex: 0 0 auto; }
 .nav-list { display: grid; gap: 3px; }
+.nav-list[hidden] { display: none; }
 .nav-item { display: flex; align-items: center; gap: 12px; border: 0; background: transparent; color: #75808a; border-radius: 8px; text-align: left; padding: 10px 11px; font-size: 12px; font-weight: 550; transition: .15s; }
 .nav-item:hover { background: #f6f8f7; color: #33483f; }
 .nav-item.active { background: #eaf2ee; color: #35735e; font-weight: 750; box-shadow: inset 3px 0 #3c7865; }
@@ -71,6 +76,16 @@ button { cursor: pointer; }
 .pwa-install-button { white-space: nowrap; }
 .pwa-offline { display: inline-flex; align-items: center; gap: 5px; color: #a34b45; font-size: 10px; font-weight: 650; white-space: nowrap; }
 .pwa-install-help { position: absolute; z-index: 20; top: calc(100% + 8px); right: 0; width: min(250px, calc(100vw - 24px)); padding: 10px 12px; border: 1px solid #e1e8e4; border-radius: 6px; background: white; box-shadow: 0 8px 24px rgba(29, 47, 39, .12); color: #53615e; font-size: 11px; line-height: 1.5; }
+.pwa-install-backdrop { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(22,34,28,.48); backdrop-filter: blur(4px); }
+.pwa-install-dialog { position: relative; width: min(420px,100%); padding: 27px; border: 1px solid #e3eae5; border-radius: 16px; background: #fff; color: #34443b; box-shadow: 0 22px 70px rgba(18,35,26,.23); }
+.pwa-install-dialog h2 { margin: 13px 0 8px; font-family: Georgia,serif; font-size: 23px; font-weight: 600; }
+.pwa-install-dialog p { margin: 0 0 18px; color: #68766f; font-size: 13px; line-height: 1.6; }
+.pwa-install-dialog .notice { margin-bottom: 14px; }
+.pwa-install-dialog .button { min-width: 90px; }
+.pwa-install-dialog-icon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; color: #3c7865; background: #edf5f0; }
+.pwa-install-close { position: absolute; top: 13px; right: 13px; display: grid; place-items: center; width: 31px; height: 31px; border: 0; border-radius: 8px; color: #6f7e76; background: transparent; }
+.pwa-install-close:hover { background: #f1f5f2; }
+.pwa-install-close:focus-visible { outline: 2px solid #77a18c; }
 .main-content { width: calc(100% - 254px); min-width: 0; }
 .app-shell.sidebar-collapsed .main-content { width: calc(100% - 76px); }
 .page-content { padding: 31px 39px 44px; max-width: 1500px; margin: auto; }
@@ -521,6 +536,22 @@ button { cursor: pointer; }
 .book-picker-footer { color: #87918e; font-size: 9px; }
 .settings-form { margin-bottom: 16px; }
 .settings-body { padding: 10px 18px 18px; }
+.settings-section { padding: 2px 0 15px; }
+.settings-section-title { margin: 0 0 15px; color: #52635a; font-size: 12px; font-weight: 700; }
+.settings-operations-form .settings-body { padding-top: 14px; }
+.settings-toggle-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+.settings-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 10px 12px; border: 1px solid #e9eeeb; border-radius: 8px; color: #52615a; font-size: 11px; }
+.settings-toggle input { width: 17px; height: 17px; accent-color: #3c7865; }
+.settings-quiet-hours { margin-top: 14px; }
+.settings-save-status { margin: 10px 0 0; color: #387558; font-size: 11px; font-weight: 650; }
+.settings-system-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.settings-system-actions > div { display: grid; gap: 4px; min-width: 120px; margin-right: auto; color: #55645b; font-size: 11px; }
+.settings-system-actions > div span { color: #85918b; }
+.settings-system-actions > .settings-save-status,.settings-system-actions > .notice { flex-basis: 100%; }
+.login-logo-home { display: grid; flex: 0 0 auto; place-items: center; width: 36px; height: 36px; padding: 0; overflow: hidden; border: 1px solid var(--login-secondary,#d2a66a); border-radius: 10px; color: var(--login-primary-text,#fff); background: var(--login-primary,#315d49); }
+.login-logo-home img { width: 100%; height: 100%; object-fit: contain; }
+.login-logo-home:focus-visible { outline: 2px solid #77a18c; outline-offset: 3px; }
+.login-form-mark > .pwa-controls { margin-left: auto; }
 .settings-translation-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 23px 0 12px; }
 .settings-translation-row { display: grid; grid-template-columns: 1.05fr repeat(3,minmax(0,1fr)) 28px; align-items: end; gap: 10px; padding: 10px 0; border-top: 1px solid #f0f2f2; }
 .settings-translation-row > * { min-width: 0; }
@@ -614,6 +645,16 @@ button { cursor: pointer; }
 .dark .ethiopian-date-grid button:hover { background: #263d33; }
 .dark .ethiopian-date-grid button.selected { color: white; background: #3c7865; }
 .dark .pwa-install-help { background: #202d28; color: #d6e0da; border-color: #35463e; }
+.dark .pwa-install-dialog { background: #1b2723; color: #e2ece5; border-color: #35463e; }
+.dark .pwa-install-dialog p { color: #b6c5bc; }
+.dark .pwa-install-dialog-icon { color: #a8d4bb; background: #263d33; }
+.dark .pwa-install-close { color: #c0cdc5; }
+.dark .pwa-install-close:hover { background: #2c3b34; }
+.dark .nav-group-toggle:hover { color: #d5e3d9; }
+.dark .settings-section-title,.dark .settings-toggle,.dark .settings-system-actions > div { color: #c3d0c8; }
+.dark .settings-toggle { border-color: #35463e; }
+.dark .settings-system-actions > div span { color: #9eafa4; }
+.dark .settings-save-status { color: #a8d4bb; }
 .dark .button:hover { background: #293a32; }
 .dark .button-primary { background: #3c7865; border-color: #3c7865; color: #fff; }
 .dark .field label { color: #b8c6be; }
@@ -683,6 +724,7 @@ button { cursor: pointer; }
 .dark .login-card { border-color: rgba(183,211,194,.18); background: linear-gradient(145deg,rgba(31,46,39,.86),rgba(22,34,29,.76)); box-shadow: 0 28px 80px rgba(0,0,0,.28),inset 0 1px rgba(255,255,255,.08); }
 .dark .login-form-mark { color: #a8b8af; }
 .dark .login-form-mark > span:first-child { border-color: #354b3f; color: #a8d4bb; background: #263d33; }
+.dark .login-logo-home { border-color: var(--login-secondary,#d2a66a); color: var(--login-primary-text,#fff); background: var(--login-primary,#315d49); }
 .dark .login-card .page-title { color: #e3ece6; }
 .dark .login-card .field label { color: #c1cec6; }
 .dark .login-card .field input { border-color: rgba(153,181,163,.35); color: #e0e9e4; background: rgba(32,45,40,.72); }
@@ -1641,6 +1683,14 @@ button { cursor: pointer; }
   .video-booking-form,.video-reservation-filters { grid-template-columns: minmax(0,1fr); }
   .video-booking-form .video-notes-field { grid-column: auto; }
   .video-booking-form .ethiopian-date-picker,.video-reservation-filters .ethiopian-date-picker { left: 0; right: auto; width: min(280px,calc(100vw - 32px)); }
+}
+@media (max-width: 600px) {
+  .settings-toggle-grid { grid-template-columns: minmax(0,1fr); }
+  .settings-system-actions { align-items: stretch; flex-direction: column; }
+  .settings-system-actions > div { margin: 0 0 4px; }
+  .settings-system-actions > .button { justify-content: flex-start; }
+  .login-form-mark > .pwa-controls .pwa-install-button { padding: 7px; }
+  .login-form-mark > .pwa-controls .pwa-install-button span { display: none; }
 }
 @media print {
   .video-reservations-page,.video-reservations-page * { visibility: visible !important; }

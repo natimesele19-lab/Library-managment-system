@@ -44,7 +44,7 @@ const allowedOrigins = new Set([
 ]);
 const defaultFinePerDay = Number(process.env.FINE_PER_DAY || 5);
 const platformName = "Libra";
-const defaultInstitutionName = "Yeka D/M/K/Mihret School Library";
+const defaultInstitutionName = "Yeka D/M/K/Mihret School";
 const defaultBrandColors = { primary: "#315d49", secondary: "#d2a66a" };
 const asyncRoute = (handler: (req: AuthRequest, res: Response) => Promise<unknown>) =>
   (req: AuthRequest, res: Response, next: NextFunction) => { void handler(req, res).catch(next); };
@@ -500,7 +500,7 @@ app.post("/api/auth/login", asyncRoute(async (req, res) => {
   const normalizedEmail = loginIdentifier.toLowerCase();
   const normalizedPhone = normalizeEthiopianPhone(loginIdentifier);
   const phoneIdentifiers = normalizedPhone ? ethiopianPhoneLookupVariants(normalizedPhone) : [loginIdentifier];
-  const memberCandidates = mode === "member"
+  const memberCandidates = mode !== "staff"
     ? [
       ...(await prisma.patron.findMany({
         where: { active: true, account: { isNot: null }, OR: [
@@ -513,15 +513,17 @@ app.post("/api/auth/login", asyncRoute(async (req, res) => {
       ...(normalizedPhone ? await findMemberUsersForPhone(normalizedPhone) : []),
     ]
     : [];
-  const candidates = mode === "member"
-    ? [...new Map(memberCandidates.map((candidate) => [candidate.id, candidate])).values()]
-    : await prisma.user.findMany({
+  const staffCandidates = mode !== "member"
+    ? await prisma.user.findMany({
       where: { OR: [
         { email: normalizedEmail },
         { username: normalizedEmail },
       ] },
       include: { patron: { select: { id: true, name: true, type: true, active: true } } },
-    });
+    })
+    : [];
+  const candidates = [...new Map([...staffCandidates, ...memberCandidates]
+    .map((candidate) => [candidate.id, candidate])).values()];
   let user: (typeof candidates)[number] | undefined;
   for (const candidate of candidates) {
     if (candidate.active && await bcrypt.compare(password, candidate.passwordHash)) {

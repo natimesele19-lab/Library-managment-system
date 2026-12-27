@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowRight, ArrowUpRight, BookOpen, Globe2, Languages, LibraryBig, Mail, Menu, Moon, Phone,
@@ -24,8 +24,8 @@ const features = [
   { icon: Repeat2, number: "04", title: "landingFeatureLoans", description: "landingFeatureLoansDetail" },
 ];
 
-export function LandingPage({ settings: incomingSettings, onLogin, darkMode, onToggleTheme }: {
-  settings?: LibrarySettings | null; onLogin: () => void; darkMode: boolean; onToggleTheme: () => void;
+export function LandingPage({ settings: incomingSettings, onLogin, installControl, darkMode, onToggleTheme }: {
+  settings?: LibrarySettings | null; onLogin: () => void; installControl: ReactNode; darkMode: boolean; onToggleTheme: () => void;
 }) {
   const { t } = useTranslation();
   const settings = normalizeLibrarySettings(incomingSettings);
@@ -89,6 +89,7 @@ export function LandingPage({ settings: incomingSettings, onLogin, darkMode, onT
       <button className="landing-menu-toggle" type="button" aria-label={menuOpen ? t("closeNavigation") : t("openNavigation")} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
         {menuOpen ? <X size={20} /> : <Menu size={20} />}
       </button>
+      {installControl}
       <nav className={`landing-nav-links ${menuOpen ? "is-open" : ""}`} aria-label={t("mainNavigation")}>
         <a href="#features" onClick={closeMenu}>{t("features")}</a>
         <a href="#about" onClick={closeMenu}>{t("about")}</a>

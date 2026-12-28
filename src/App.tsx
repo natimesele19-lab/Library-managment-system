@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ChangeEvent, type ReactNode, type CSSProperties } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Activity, ArrowDownToLine, ArrowLeft, ArrowUpFromLine, Bell, BookMarked, BookOpen, Building2, CircleAlert,
@@ -686,7 +686,6 @@ function Login({ onLogin, onBackToLanding, logoUrl, colors }: {
           </div>
           <h2 id="login-form-title" className="page-title">{title}</h2>
           {view === "login" ? <>
-            <p className="login-help">{t("unifiedLoginHelp")}</p>
             <div className="field" style={{ marginBottom: 15 }}><label htmlFor="login-identifier">{t("unifiedLoginIdentifier")}</label><input id="login-identifier" type="text" autoComplete="username" placeholder={t("unifiedLoginPlaceholder")} required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></div>
             <div className="field"><label htmlFor="login-password">{t("password")}</label><input id="login-password" type="password" autoComplete="current-password" placeholder={t("passwordPlaceholder")} required value={password} onChange={(event) => setPassword(event.target.value)} /></div>
           </> : view === "firstChange" ? <>
@@ -4106,6 +4105,9 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordError, setPasswordError] = useState("");
   const [logoUploadError, setLogoUploadError] = useState("");
+  const settingsTabs = ["general", "borrowing", "interface", "notifications", "security"] as const;
+  const [activeSettingsTab, setActiveSettingsTab] = useState<(typeof settingsTabs)[number]>("general");
+  const settingsTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   useEffect(() => {
     setDraft(settings);
     const keys = new Set([...Object.keys(settings.englishText), ...Object.keys(settings.amharicText), ...Object.keys(settings.omText)]);
@@ -4200,6 +4202,18 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
     }
   }
 
+  function navigateSettingsTabs(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % settingsTabs.length;
+    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + settingsTabs.length) % settingsTabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = settingsTabs.length - 1;
+    else return;
+    event.preventDefault();
+    setActiveSettingsTab(settingsTabs[nextIndex]);
+    settingsTabRefs.current[nextIndex]?.focus();
+  }
+
   return <div className="settings-page-layout">
     <section className="panel settings-form" aria-labelledby="admin-settings-welcome">
       <div className="settings-body">
@@ -4208,112 +4222,142 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
         <p className="page-description">{t("welcomeSub")}</p>
       </div>
     </section>
-    <div className="settings-grid">
-    <form className="panel settings-form settings-general-card" onSubmit={save}>
-      <div className="panel-head"><div>      <div className="panel-title">{t("settings")}</div><div className="panel-subtitle">{t("settingsDescription")}</div></div><ShieldCheck size={16} color="#67957f" /></div>
-      <div className="settings-body">
-      <section className="settings-section">
-        <h2 className="settings-section-title">{t("settingsGeneral")}</h2>
-      <div className="form-grid">
-        <FieldInput label={t("institutionName")} name="institution-name" value={draft.libraryName} onChange={(value) => setDraft({ ...draft, libraryName: value })} placeholder="Yeka D/M/K/Mihret School" required />
-        <FieldInput label={t("finePerDay")} name="fine-per-day" type="number" step="0.01" min={0} value={String(draft.finePerDay)} onChange={(value) => setDraft({ ...draft, finePerDay: Number(value) })} required />
-          <div className="field"><label htmlFor="settings-language">{t("language")}</label><select id="settings-language" className="select-control" value={draft.defaultLanguage} onChange={(event) => { const nextLanguage = event.target.value as "en" | "am" | "om"; setDraft({ ...draft, defaultLanguage: nextLanguage }); void onChangeLanguage(nextLanguage); }}><option value="en">{t("english")}</option><option value="am">{t("amharic")}</option><option value="om">{t("afaanOromo")}</option></select></div>
-        </div>
-      </section>
-        <div className="settings-logo-row">
-          <span className="settings-logo-preview">{secureFileUrl(draft.logoUrl) ? <img src={secureFileUrl(draft.logoUrl) || undefined} alt={t("institutionLogo")} /> : <LibraryBig size={20} />}</span>
-          <div className="settings-logo-copy"><strong>{t("institutionLogo")}</strong><small>{t("logoUploadHelp")}</small></div>
-          <label className="button settings-logo-upload">{t("uploadLogo")}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy} onChange={(event) => void uploadLogo(event)} /></label>
-          <button type="button" className="button button-danger" disabled={busy || !draft.logoUrl}
-            onClick={() => { setLogoUploadError(""); setDraft((current) => ({ ...current, logoUrl: "" })); }}>{t("removeLogo")}</button>
-        </div>
-        {logoUploadError && <div className="notice" role="alert">{logoUploadError}</div>}
-        {draft.logoUrl !== settings.logoUrl && <p className="settings-upload-status">{t(draft.logoUrl ? "logoUploaded" : "logoRemoved")}</p>}
-        <section className="settings-section">
-        <div className="settings-translation-heading"><div><div className="panel-title">{t("interfaceText")}</div><div className="panel-subtitle">{t("interfaceTextHelp")}</div></div>
-          <button type="button" className="button" onClick={() => setTranslations([...translations, { key: "", english: "", amharic: "", oromo: "" }])}><Plus size={13} />{t("addTranslation")}</button>
-        </div>
-        {translationError && <div className="notice" role="alert">{translationError}</div>}
-        {translations.map((row, index) => <div className="settings-translation-row" key={index}>
-          <FieldInput label={t("translationKey")} name={`translation-key-${index}`} value={row.key} onChange={(key) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, key } : entry))} placeholder={t("translationKeyExample")} />
-          <FieldInput label={t("english")} name={`translation-en-${index}`} value={row.english} onChange={(english) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, english } : entry))} />
-          <FieldInput label={t("amharic")} name={`translation-am-${index}`} value={row.amharic} onChange={(amharic) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, amharic } : entry))} />
-          <FieldInput label={t("afaanOromo")} name={`translation-om-${index}`} value={row.oromo} onChange={(oromo) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, oromo } : entry))} />
-          <button type="button" className="row-action translation-remove" aria-label={t("removeTranslation")} title={t("removeTranslation")} onClick={() => setTranslations(translations.filter((_, rowIndex) => rowIndex !== index))}><Trash2 size={14} /></button>
-        </div>)}
+    <nav className="admin-settings-tabs" role="tablist" aria-label={t("settingsSections")}>
+      {settingsTabs.map((tab, index) => <button
+        key={tab}
+        ref={(element) => { settingsTabRefs.current[index] = element; }}
+        type="button"
+        id={`admin-settings-tab-${tab}`}
+        className={`admin-settings-tab${activeSettingsTab === tab ? " active" : ""}`}
+        role="tab"
+        aria-selected={activeSettingsTab === tab}
+        aria-controls="admin-settings-panel"
+        tabIndex={activeSettingsTab === tab ? 0 : -1}
+        onClick={() => setActiveSettingsTab(tab)}
+        onKeyDown={(event) => navigateSettingsTabs(event, index)}
+      >{t(`settingsTab${tab.charAt(0).toUpperCase()}${tab.slice(1)}`)}</button>)}
+    </nav>
+    <div id="admin-settings-panel" className="settings-tabpanel" role="tabpanel" aria-labelledby={`admin-settings-tab-${activeSettingsTab}`} tabIndex={0}>
+      {activeSettingsTab === "general" && <div className="settings-grid settings-tab-content">
+        <form className="panel settings-form settings-general-card" onSubmit={save}>
+          <div className="panel-head"><div><div className="panel-title">{t("settings")}</div><div className="panel-subtitle">{t("settingsDescription")}</div></div><ShieldCheck size={16} color="#67957f" /></div>
+          <div className="settings-body">
+            <section className="settings-section">
+              <h2 className="settings-section-title">{t("settingsGeneral")}</h2>
+              <div className="form-grid">
+                <FieldInput label={t("institutionName")} name="institution-name" value={draft.libraryName} onChange={(value) => setDraft({ ...draft, libraryName: value })} placeholder="Yeka D/M/K/Mihret School" required />
+                <FieldInput label={t("finePerDay")} name="fine-per-day" type="number" step="0.01" min={0} value={String(draft.finePerDay)} onChange={(value) => setDraft({ ...draft, finePerDay: Number(value) })} required />
+                <div className="field"><label htmlFor="settings-language">{t("language")}</label><select id="settings-language" className="select-control" value={draft.defaultLanguage} onChange={(event) => { const nextLanguage = event.target.value as "en" | "am" | "om"; setDraft({ ...draft, defaultLanguage: nextLanguage }); void onChangeLanguage(nextLanguage); }}><option value="en">{t("english")}</option><option value="am">{t("amharic")}</option><option value="om">{t("afaanOromo")}</option></select></div>
+              </div>
+            </section>
+            <div className="settings-logo-row">
+              <span className="settings-logo-preview">{secureFileUrl(draft.logoUrl) ? <img src={secureFileUrl(draft.logoUrl) || undefined} alt={t("institutionLogo")} /> : <LibraryBig size={20} />}</span>
+              <div className="settings-logo-copy"><strong>{t("institutionLogo")}</strong><small>{t("logoUploadHelp")}</small></div>
+              <label className="button settings-logo-upload">{t("uploadLogo")}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy} onChange={(event) => void uploadLogo(event)} /></label>
+              <button type="button" className="button button-danger" disabled={busy || !draft.logoUrl} onClick={() => { setLogoUploadError(""); setDraft((current) => ({ ...current, logoUrl: "" })); }}>{t("removeLogo")}</button>
+            </div>
+            {logoUploadError && <div className="notice" role="alert">{logoUploadError}</div>}
+            {draft.logoUrl !== settings.logoUrl && <p className="settings-upload-status">{t(draft.logoUrl ? "logoUploaded" : "logoRemoved")}</p>}
+            {settingsStatus && <p className="settings-save-status" role="status">{settingsStatus}</p>}
+            <div className="settings-actions"><button className="button button-primary" disabled={busy}><Check size={13} />{busy ? t("saving") : t("saveSettings")}</button></div>
+          </div>
+        </form>
+      </div>}
+      {activeSettingsTab === "borrowing" && <div className="settings-grid settings-tab-content">
+        <form className="panel settings-form settings-operations-form" onSubmit={saveOperations}>
+          <div className="panel-head"><div><div className="panel-title">{t("academicBorrowingRules")}</div><div className="panel-subtitle">{t("localPreferencesNote")}</div></div><BookOpen size={16} color="#67957f" /></div>
+          <div className="settings-body">
+            <div className="form-grid">
+              <FieldInput label={t("defaultLoanDays")} name="default-loan-days" type="number" min={1} max={365} value={String(operations.defaultLoanDays)} onChange={(value) => setOperations({ ...operations, defaultLoanDays: Number(value) })} required />
+              <FieldInput label={t("maxActiveLoans")} name="max-active-loans" type="number" min={1} max={100} value={String(operations.maxActiveLoans)} onChange={(value) => setOperations({ ...operations, maxActiveLoans: Number(value) })} required />
+              <FieldInput label={t("gracePeriodDays")} name="grace-period-days" type="number" min={0} max={365} value={String(operations.gracePeriodDays)} onChange={(value) => setOperations({ ...operations, gracePeriodDays: Number(value) })} required />
+              <label className="field"><span>{t("reservationApprovalPolicy")}</span><select className="select-control" value={operations.reservationApproval} onChange={(event) => setOperations({ ...operations, reservationApproval: event.target.value as LocalOperationsSettings["reservationApproval"] })}><option value="manual">{t("manualApproval")}</option><option value="automatic">{t("automaticApproval")}</option></select></label>
+            </div>
+            <div className="settings-actions"><button type="submit" className="button button-primary"><Check size={13} />{t("saveSettings")}</button></div>
+          </div>
+        </form>
+        <section className="panel settings-custom-fields settings-grid-wide">
+          <div className="panel-head"><div><div className="panel-title">{t("customForms")}</div><div className="panel-subtitle">{t("configureFields")}</div></div><button className="button button-primary" onClick={onAdd}><Plus size={13} />{t("addField")}</button></div>
+          {loading ? <div className="loading-state">{t("loading")}</div> : fields.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>{t("id")}</th><th>{t("fieldLabel")}</th><th>{t("fieldType")}</th><th>{t("entity")}</th><th>{t("requiredField")}</th><th>{t("actions")}</th></tr></thead><tbody>{fields.map((field) => <tr key={field.id || field.key}><td>{field.id || field.key}</td><td>{i18n.language === "am" ? field.labelAm || field.label : field.label}</td><td>{t(`field${field.type.charAt(0).toUpperCase()}${field.type.slice(1)}`)}</td><td>{field.entity || "—"}</td><td>{field.required ? t("yes") : t("no")}</td><td><button className="row-action" onClick={() => onEdit(field)} aria-label={t("edit")}><Settings size={14} /></button><button className="row-action" onClick={() => onRemove(field.id || field.key)} aria-label={t("delete")}><Trash2 size={14} /></button></td></tr>)}</tbody></table></div> : <div className="empty-state">{t("noRecords")}</div>}
         </section>
-        {settingsStatus && <p className="settings-save-status" role="status">{settingsStatus}</p>}
-        <div className="settings-actions"><button className="button button-primary" disabled={busy}><Check size={13} />{busy ? t("saving") : t("saveSettings")}</button></div>
-      </div>
-    </form>
-    <form className="panel settings-form settings-operations-form" onSubmit={saveOperations}>
-      <div className="panel-head"><div><div className="panel-title">{t("academicBorrowingRules")}</div><div className="panel-subtitle">{t("localPreferencesNote")}</div></div><BookOpen size={16} color="#67957f" /></div>
-      <div className="settings-body">
-        <div className="form-grid">
-          <FieldInput label={t("defaultLoanDays")} name="default-loan-days" type="number" min={1} max={365} value={String(operations.defaultLoanDays)} onChange={(value) => setOperations({ ...operations, defaultLoanDays: Number(value) })} required />
-          <FieldInput label={t("maxActiveLoans")} name="max-active-loans" type="number" min={1} max={100} value={String(operations.maxActiveLoans)} onChange={(value) => setOperations({ ...operations, maxActiveLoans: Number(value) })} required />
-          <FieldInput label={t("gracePeriodDays")} name="grace-period-days" type="number" min={0} max={365} value={String(operations.gracePeriodDays)} onChange={(value) => setOperations({ ...operations, gracePeriodDays: Number(value) })} required />
-          <label className="field"><span>{t("reservationApprovalPolicy")}</span><select className="select-control" value={operations.reservationApproval} onChange={(event) => setOperations({ ...operations, reservationApproval: event.target.value as LocalOperationsSettings["reservationApproval"] })}><option value="manual">{t("manualApproval")}</option><option value="automatic">{t("automaticApproval")}</option></select></label>
-        </div>
-        <div className="settings-actions"><button type="submit" className="button button-primary"><Check size={13} />{t("saveSettings")}</button></div>
-      </div>
-    </form>
-    <form className="panel settings-form settings-operations-form" onSubmit={saveOperations}>
-      <div className="panel-head"><div><div className="panel-title">{t("notificationsReminders")}</div><div className="panel-subtitle">{t("localPreferencesNote")}</div></div><Bell size={16} color="#67957f" /></div>
-      <div className="settings-body">
-        <div className="settings-toggle-grid">
-          {([
-            ["overdueAlerts", "overdueAlerts"], ["pushNotifications", "pushNotifications"],
-            ["smsNotifications", "smsNotifications"], ["emailNotifications", "emailNotifications"],
-          ] as const).map(([key, label]) => <label className="settings-toggle" key={key}><span>{t(label)}</span><input type="checkbox" checked={operations[key]} onChange={(event) => setOperations({ ...operations, [key]: event.target.checked })} /></label>)}
-        </div>
-        <div className="form-grid settings-quiet-hours">
-          <FieldInput label={t("quietHoursStart")} name="quiet-hours-start" type="time" value={operations.quietHoursStart} onChange={(value) => setOperations({ ...operations, quietHoursStart: value })} />
-          <FieldInput label={t("quietHoursEnd")} name="quiet-hours-end" type="time" value={operations.quietHoursEnd} onChange={(value) => setOperations({ ...operations, quietHoursEnd: value })} />
-        </div>
-        <div className="settings-actions"><button type="submit" className="button button-primary"><Check size={13} />{t("saveSettings")}</button></div>
-      </div>
-    </form>
-    <form className="panel settings-form settings-operations-form" onSubmit={saveOperations}>
-      <div className="panel-head"><div><div className="panel-title">{t("calendarRegionalFormat")}</div><div className="panel-subtitle">{t("localPreferencesNote")}</div></div><CalendarDays size={16} color="#67957f" /></div>
-      <div className="settings-body">
-        <div className="settings-toggle-grid">
-          <label className="settings-toggle"><span>{t("ethiopianCalendarDisplay")}</span><input type="checkbox" checked={operations.ethiopianCalendar} onChange={(event) => setOperations({ ...operations, ethiopianCalendar: event.target.checked })} /></label>
-        </div>
-        <div className="form-grid">
-          <label className="field"><span>{t("currencyFormat")}</span><select className="select-control" value={operations.currencyFormat} onChange={(event) => setOperations({ ...operations, currencyFormat: event.target.value as LocalOperationsSettings["currencyFormat"] })}><option value="ETB">ETB</option><option value="BIRR">ብር</option></select></label>
-          <label className="field"><span>{t("timezone")}</span><select className="select-control" value={operations.timezone} onChange={(event) => setOperations({ ...operations, timezone: event.target.value })}><option value="Africa/Addis_Ababa">Africa/Addis_Ababa (EAT)</option><option value="UTC">UTC</option></select></label>
-        </div>
-        <div className="settings-actions"><button type="submit" className="button button-primary"><Check size={13} />{t("saveSettings")}</button></div>
-      </div>
-    </form>
-    <section className="panel settings-form settings-operations-form">
-      <div className="panel-head"><div><div className="panel-title">{t("backupExportSystemInfo")}</div><div className="panel-subtitle">{t("auditNote")}</div></div><ShieldCheck size={16} color="#67957f" /></div>
-      <div className="settings-body settings-system-actions">
-        <div><strong>{t("appVersion")}</strong><span>1.0.0</span></div>
-        <button type="button" className="button" onClick={() => onNavigate("reports")}><FileText size={14} />{t("openPdfReports")}</button>
-        <button type="button" className="button" onClick={() => onNavigate("videoReservations")}><Download size={14} />{t("openCsvExports")}</button>
-        <button type="button" className="button" onClick={resetOperations}><RotateCcw size={14} />{t("resetLocalPreferences")}</button>
-        {operationsStatus && <p className="settings-save-status" role="status">{operationsStatus}</p>}
-        {operationsError && <p className="notice" role="alert">{operationsError}</p>}
-      </div>
-    </section>
-    <form className="panel settings-form" onSubmit={(event) => void savePassword(event)}>
-      <div className="panel-head"><div><div className="panel-title">{t("changePassword")}</div><div className="panel-subtitle">{t("changePasswordHelp")}</div></div><KeyRound size={16} color="#67957f" /></div>
-      <div className="settings-body">
-        <div className="form-grid">
-          <FieldInput label={t("currentPassword")} name="current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={setCurrentPassword} required />
-          <FieldInput label={t("newPassword")} name="new-password" type="password" autoComplete="new-password" value={newPassword} onChange={setNewPassword} minLength={6} required />
-          <FieldInput label={t("confirmPassword")} name="confirm-password" type="password" autoComplete="new-password" value={confirmPassword} onChange={setConfirmPassword} minLength={6} required />
-        </div>
-        {passwordError && <div className="notice" role="alert">{passwordError}</div>}
-        <div className="settings-actions"><button className="button button-primary" disabled={busy}><Check size={13} />{t("savePassword")}</button></div>
-      </div>
-    </form>
-    <section className="panel settings-custom-fields settings-grid-wide">
-      <div className="panel-head"><div><div className="panel-title">{t("customForms")}</div><div className="panel-subtitle">{t("configureFields")}</div></div><button className="button button-primary" onClick={onAdd}><Plus size={13} />{t("addField")}</button></div>
-      {loading ? <div className="loading-state">{t("loading")}</div> : fields.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>{t("id")}</th><th>{t("fieldLabel")}</th><th>{t("fieldType")}</th><th>{t("entity")}</th><th>{t("requiredField")}</th><th>{t("actions")}</th></tr></thead><tbody>{fields.map((field) => <tr key={field.id || field.key}><td>{field.id || field.key}</td><td>{i18n.language === "am" ? field.labelAm || field.label : field.label}</td><td>{t(`field${field.type.charAt(0).toUpperCase()}${field.type.slice(1)}`)}</td><td>{field.entity || "—"}</td><td>{field.required ? t("yes") : t("no")}</td><td><button className="row-action" onClick={() => onEdit(field)} aria-label={t("edit")}><Settings size={14} /></button><button className="row-action" onClick={() => onRemove(field.id || field.key)} aria-label={t("delete")}><Trash2 size={14} /></button></td></tr>)}</tbody></table></div> : <div className="empty-state">{t("noRecords")}</div>}
-    </section>
+      </div>}
+      {activeSettingsTab === "interface" && <div className="settings-grid settings-tab-content">
+        <form className="panel settings-form settings-general-card" onSubmit={save}>
+          <div className="panel-head"><div><div className="panel-title">{t("interfaceText")}</div><div className="panel-subtitle">{t("interfaceTextHelp")}</div></div><Languages size={16} color="#67957f" /></div>
+          <div className="settings-body">
+            <div className="settings-translation-heading">
+              <div><div className="panel-title">{t("interfaceText")}</div><div className="panel-subtitle">{t("interfaceTextHelp")}</div></div>
+              <button type="button" className="button" onClick={() => setTranslations([...translations, { key: "", english: "", amharic: "", oromo: "" }])}><Plus size={13} />{t("addTranslation")}</button>
+            </div>
+            {translationError && <div className="notice" role="alert">{translationError}</div>}
+            {translations.map((row, index) => <div className="settings-translation-row" key={index}>
+              <FieldInput label={t("translationKey")} name={`translation-key-${index}`} value={row.key} onChange={(key) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, key } : entry))} placeholder={t("translationKeyExample")} />
+              <FieldInput label={t("english")} name={`translation-en-${index}`} value={row.english} onChange={(english) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, english } : entry))} />
+              <FieldInput label={t("amharic")} name={`translation-am-${index}`} value={row.amharic} onChange={(amharic) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, amharic } : entry))} />
+              <FieldInput label={t("afaanOromo")} name={`translation-om-${index}`} value={row.oromo} onChange={(oromo) => setTranslations(translations.map((entry, rowIndex) => rowIndex === index ? { ...entry, oromo } : entry))} />
+              <button type="button" className="row-action translation-remove" aria-label={t("removeTranslation")} title={t("removeTranslation")} onClick={() => setTranslations(translations.filter((_, rowIndex) => rowIndex !== index))}><Trash2 size={14} /></button>
+            </div>)}
+            {settingsStatus && <p className="settings-save-status" role="status">{settingsStatus}</p>}
+            <div className="settings-actions"><button className="button button-primary" disabled={busy}><Check size={13} />{busy ? t("saving") : t("saveSettings")}</button></div>
+          </div>
+        </form>
+      </div>}
+      {activeSettingsTab === "notifications" && <div className="settings-grid settings-tab-content">
+        <form className="panel settings-form settings-operations-form" onSubmit={saveOperations}>
+          <div className="panel-head"><div><div className="panel-title">{t("notificationsReminders")}</div><div className="panel-subtitle">{t("localPreferencesNote")}</div></div><Bell size={16} color="#67957f" /></div>
+          <div className="settings-body">
+            <div className="settings-toggle-grid">
+              {([
+                ["overdueAlerts", "overdueAlerts"], ["pushNotifications", "pushNotifications"],
+                ["smsNotifications", "smsNotifications"], ["emailNotifications", "emailNotifications"],
+              ] as const).map(([key, label]) => <label className="settings-toggle" key={key}><span>{t(label)}</span><input type="checkbox" checked={operations[key]} onChange={(event) => setOperations({ ...operations, [key]: event.target.checked })} /></label>)}
+            </div>
+            <div className="form-grid settings-quiet-hours">
+              <FieldInput label={t("quietHoursStart")} name="quiet-hours-start" type="time" value={operations.quietHoursStart} onChange={(value) => setOperations({ ...operations, quietHoursStart: value })} />
+              <FieldInput label={t("quietHoursEnd")} name="quiet-hours-end" type="time" value={operations.quietHoursEnd} onChange={(value) => setOperations({ ...operations, quietHoursEnd: value })} />
+            </div>
+            <div className="settings-actions"><button type="submit" className="button button-primary"><Check size={13} />{t("saveSettings")}</button></div>
+          </div>
+        </form>
+        <form className="panel settings-form settings-operations-form" onSubmit={saveOperations}>
+          <div className="panel-head"><div><div className="panel-title">{t("calendarRegionalFormat")}</div><div className="panel-subtitle">{t("localPreferencesNote")}</div></div><CalendarDays size={16} color="#67957f" /></div>
+          <div className="settings-body">
+            <div className="settings-toggle-grid">
+              <label className="settings-toggle"><span>{t("ethiopianCalendarDisplay")}</span><input type="checkbox" checked={operations.ethiopianCalendar} onChange={(event) => setOperations({ ...operations, ethiopianCalendar: event.target.checked })} /></label>
+            </div>
+            <div className="form-grid">
+              <label className="field"><span>{t("currencyFormat")}</span><select className="select-control" value={operations.currencyFormat} onChange={(event) => setOperations({ ...operations, currencyFormat: event.target.value as LocalOperationsSettings["currencyFormat"] })}><option value="ETB">ETB</option><option value="BIRR">ብር</option></select></label>
+              <label className="field"><span>{t("timezone")}</span><select className="select-control" value={operations.timezone} onChange={(event) => setOperations({ ...operations, timezone: event.target.value })}><option value="Africa/Addis_Ababa">Africa/Addis_Ababa (EAT)</option><option value="UTC">UTC</option></select></label>
+            </div>
+            <div className="settings-actions"><button type="submit" className="button button-primary"><Check size={13} />{t("saveSettings")}</button></div>
+          </div>
+        </form>
+        <section className="panel settings-form settings-operations-form">
+          <div className="panel-head"><div><div className="panel-title">{t("backupExportSystemInfo")}</div><div className="panel-subtitle">{t("auditNote")}</div></div><ShieldCheck size={16} color="#67957f" /></div>
+          <div className="settings-body settings-system-actions">
+            <div><strong>{t("appVersion")}</strong><span>1.0.0</span></div>
+            <button type="button" className="button" onClick={() => onNavigate("reports")}><FileText size={14} />{t("openPdfReports")}</button>
+            <button type="button" className="button" onClick={() => onNavigate("videoReservations")}><Download size={14} />{t("openCsvExports")}</button>
+            <button type="button" className="button" onClick={resetOperations}><RotateCcw size={14} />{t("resetLocalPreferences")}</button>
+            {operationsStatus && <p className="settings-save-status" role="status">{operationsStatus}</p>}
+            {operationsError && <p className="notice" role="alert">{operationsError}</p>}
+          </div>
+        </section>
+      </div>}
+      {activeSettingsTab === "security" && <div className="settings-grid settings-tab-content">
+        <form className="panel settings-form" onSubmit={(event) => void savePassword(event)}>
+          <div className="panel-head"><div><div className="panel-title">{t("changePassword")}</div><div className="panel-subtitle">{t("changePasswordHelp")}</div></div><KeyRound size={16} color="#67957f" /></div>
+          <div className="settings-body">
+            <div className="form-grid">
+              <FieldInput label={t("currentPassword")} name="current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={setCurrentPassword} required />
+              <FieldInput label={t("newPassword")} name="new-password" type="password" autoComplete="new-password" value={newPassword} onChange={setNewPassword} minLength={6} required />
+              <FieldInput label={t("confirmPassword")} name="confirm-password" type="password" autoComplete="new-password" value={confirmPassword} onChange={setConfirmPassword} minLength={6} required />
+            </div>
+            {passwordError && <div className="notice" role="alert">{passwordError}</div>}
+            <div className="settings-actions"><button className="button button-primary" disabled={busy}><Check size={13} />{t("savePassword")}</button></div>
+          </div>
+        </form>
+      </div>}
     </div>
   </div>;
 }

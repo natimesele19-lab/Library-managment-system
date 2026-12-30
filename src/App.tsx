@@ -11,7 +11,7 @@ import {
   Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip,
   XAxis, YAxis,
 } from "recharts";
-import { api, download, request, safeErrorMessage, setApiTenantId, type ApiRecord } from "./api";
+import { api, download, isUnauthorizedError, request, safeErrorMessage, setApiTenantId, type ApiRecord } from "./api";
 import i18n, { getSafeTranslation } from "./i18n";
 import { contrastingText, DEFAULT_LIBRARY_SETTINGS, DEFAULT_PLATFORM_CUSTOMIZATION, PLATFORM_PALETTES, PLATFORM_NAME, useSettings, type BrandColors, type LibrarySettings, type PlatformCustomization } from "./SettingsContext";
 import { CameraScanner } from "./CameraScanner";
@@ -1365,11 +1365,20 @@ function App() {
 
   useEffect(() => {
     const unauthenticated = () => {
-      localStorage.removeItem("library-user");
-      setApiTenantId(null);
-      setActiveTenantId(null);
-      setCurrentUser(null);
-      setToken(null);
+      void api.get<Account>("/auth/me").then(() => {
+        // A valid session cookie exists; this 401 came from a different endpoint.
+      }).catch((cause: unknown) => {
+        if (!isUnauthorizedError(cause)) return;
+        localStorage.removeItem("library-user");
+        setApiTenantId(null);
+        setActiveTenantId(null);
+        setCurrentUser(null);
+        setToken(null);
+        if (window.location.pathname !== "/login") {
+          window.history.replaceState({}, "", "/login");
+          setLoginPage(true);
+        }
+      });
     };
     window.addEventListener("library:unauthorized", unauthenticated);
     return () => window.removeEventListener("library:unauthorized", unauthenticated);
@@ -1382,12 +1391,15 @@ function App() {
       if (cancelled) return;
       localStorage.setItem("library-user", JSON.stringify(account));
       setCurrentUser(account);
-    }).catch(() => {
+    }).catch((cause: unknown) => {
       if (cancelled) return;
+      if (!isUnauthorizedError(cause)) return;
       localStorage.removeItem("library-user");
-      window.history.replaceState({}, "", "/");
-      setLoginPage(false);
       setToken(null);
+      if (window.location.pathname !== "/login") {
+        window.history.replaceState({}, "", "/login");
+        setLoginPage(true);
+      }
     }).finally(() => {
       if (!cancelled) setSessionLoading(false);
     });

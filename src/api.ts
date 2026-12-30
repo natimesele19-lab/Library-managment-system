@@ -245,10 +245,20 @@ async function fetchApi(path: string, options: RequestInit): Promise<Response> {
     const headers = new Headers(options.headers);
     const tenantId = localStorage.getItem(ACTIVE_TENANT_KEY);
     if (tenantId) headers.set("X-Tenant-Id", tenantId);
-    return await fetch(url, { ...options, headers });
+    return await fetch(url, { ...options, headers, credentials: "include" });
   } catch {
     throw new Error(i18n.t("apiOffline"));
   }
+}
+
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+export function isUnauthorizedError(cause: unknown): cause is ApiError {
+  return cause instanceof ApiError && cause.status === 401;
 }
 
 function safeApiError(status: number, body: unknown): Error {
@@ -261,7 +271,7 @@ function safeApiError(status: number, body: unknown): Error {
   };
   const translation = typeof errorCode === "string" ? messages[errorCode] : undefined;
   if (import.meta.env.DEV) console.warn(`[API] Request failed with status ${status}.`);
-  return new Error(translation ? i18n.t(translation) : i18n.t("apiRequestFailed"));
+  return new ApiError(status, translation ? i18n.t(translation) : i18n.t("apiRequestFailed"));
 }
 
 export function safeErrorMessage(cause: unknown, fallback: string): string {
@@ -312,7 +322,7 @@ export async function request<T>(path: string, options: RequestInit = {}, allowQ
     if (allowQueue && method === "POST" && isQueueable(path)) return queueAction(path, JSON.parse(String(options.body || "{}"))) as T;
     throw cause;
   }
-  if (response.status === 401) {
+  if (response.status === 401 && path !== "/auth/me" && path !== "/auth/login") {
     localStorage.removeItem("library-token");
     window.dispatchEvent(new Event("library:unauthorized"));
   }

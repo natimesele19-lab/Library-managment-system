@@ -30,10 +30,20 @@ import { currentTenantId, runWithTenant } from "./tenant-context.js";
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
+const configuredSameSite = process.env.COOKIE_SAME_SITE?.trim().toLowerCase();
+const sameSite: "lax" | "strict" | "none" = configuredSameSite === "lax" || configuredSameSite === "strict" || configuredSameSite === "none"
+  ? configuredSameSite
+  : process.env.NODE_ENV === "production" ? "none" : "lax";
+const configuredSecure = process.env.COOKIE_SECURE?.trim().toLowerCase();
+const secure = configuredSecure === "true" || configuredSecure === "1"
+  ? true
+  : configuredSecure === "false" || configuredSecure === "0"
+    ? false
+    : process.env.NODE_ENV === "production";
 const cookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "strict" as const,
+  secure,
+  sameSite,
   path: "/",
 };
 function setAuthCookie(res: Response, token: string, maxAge = 8 * 60 * 60 * 1000) {

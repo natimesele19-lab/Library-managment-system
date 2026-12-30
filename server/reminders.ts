@@ -2,6 +2,8 @@ import "dotenv/config";
 import nodemailer, { type Transporter } from "nodemailer";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma.js";
+import { getOperationsSettings, isWithinQuietHours } from "./operations-settings.js";
+import { sendSms } from "./sms.js";
 
 let transporter: Transporter | null = null;
 let hasWarnedAboutMissingSmtp = false;
@@ -43,24 +45,29 @@ function escapeHtml(value: string): string {
   })[character]!);
 }
 
-export async function sendDailyOverdueReminders() {
-  const mailer = getTransporter();
-  if (!mailer) return { sent: 0, skipped: 0 };
-
+export async function sendDailyOverdueReminders(schoolId: string) {
+  const settings = await getOperationsSettings(schoolId);
+  if (!settings.overdueAlerts || isWithinQuietHours(settings)) return { sent: 0, skipped: 0 };
+  const mailer = settings.emailNotifications ? getTransporter() : null;
+  const canSendSms = settings.smsNotifications;
+  if (!mailer && !canSendSms) return { sent: 0, skipped: 0 };
   const now = new Date();
   const today = new Date(now);
   today.setUTCHours(0, 0, 0, 0);
   const reminderDay = today.toISOString().slice(0, 10);
+  const reminderCutoff = new Date(today);
+  reminderCutoff.setUTCDate(reminderCutoff.getUTCDate() - settings.gracePeriodDays);
   const items = await prisma.loanItem.findMany({
     where: {
+      tenantId: schoolId,
       returnedAt: null,
-      loan: { status: "ACTIVE", dueDate: { lt: today }, patron: { active: true } },
+      loan: { tenantId: schoolId, status: "ACTIVE", dueDate: { lt: reminderCutoff }, patron: { tenantId: schoolId, active: true } },
       reminders: { none: { reminderDay } },
     },
     include: {
       book: { select: { title: true } },
       examSheet: { select: { title: true } },
-      loan: { include: { patron: { select: { id: true, name: true, email: true } } } },
+      loan: { include: { patron: { select: { id: true, name: true, email: true, phone: true } } } },
     },
     orderBy: [{ loan: { patronId: "asc" } }, { loan: { dueDate: "asc" } }],
   });
@@ -72,20 +79,13 @@ export async function sendDailyOverdueReminders() {
     recipients.set(item.loan.patron.id, group);
   }
 
-  const sender = process.env.EMAIL_FROM?.trim();
-  if (!sender) throw new Error("EMAIL_FROM is required when SMTP_HOST is configured.");
+  const sender = mailer ? process.env.EMAIL_FROM?.trim() : undefined;
+  if (mailer && !sender) throw new Error("EMAIL_FROM is required when SMTP_HOST is configured.");
   let sent = 0;
   let skipped = 0;
 
   for (const borrowerItems of recipients.values()) {
     const patron = borrowerItems[0].loan.patron;
-    const recipient = patron.email.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
-      console.error(`Unable to send overdue reminder: patron ${patron.id} has an invalid email address.`);
-      skipped += 1;
-      continue;
-    }
-
     const list = borrowerItems.map((item) => {
       const due = item.loan.dueDate.toISOString().slice(0, 10);
       const title = item.book?.title ?? item.examSheet?.title ?? "Unknown item";
@@ -96,24 +96,44 @@ export async function sendDailyOverdueReminders() {
       return `- ${title} (due ${item.loan.dueDate.toISOString().slice(0, 10)})`;
     }).join("\n");
 
+    let delivered = false;
+    if (mailer && sender) {
+      const recipient = patron.email.trim();
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+        try {
+          await mailer.sendMail({
+            from: sender,
+            to: recipient,
+            subject: "Library overdue book reminder",
+            text: `Hello ${patron.name},\n\nThe following library books are overdue:\n${plainList}\n\nPlease contact the library to arrange their return.`,
+            html: `<p>Hello ${escapeHtml(patron.name)},</p><p>The following library books are overdue:</p><ul>${list}</ul><p>Please contact the library to arrange their return.</p>`,
+          });
+          delivered = true;
+        } catch {
+          console.error("Overdue email reminder delivery failed.", { tenantId: schoolId });
+        }
+      }
+    }
+    if (canSendSms && patron.phone) {
+      const smsItems = borrowerItems.map((item) => item.book?.title ?? item.examSheet?.title ?? "Library item").join(", ");
+      const smsDelivered = await sendSms(patron.phone, `Library overdue reminder: ${smsItems}. Please contact your library.`);
+      delivered = delivered || smsDelivered;
+    }
+    if (!delivered) {
+      skipped += 1;
+      continue;
+    }
     try {
-      await mailer.sendMail({
-        from: sender,
-        to: recipient,
-        subject: "Library overdue book reminder",
-        text: `Hello ${patron.name},\n\nThe following library books are overdue:\n${plainList}\n\nPlease contact the library to arrange their return.`,
-        html: `<p>Hello ${escapeHtml(patron.name)},</p><p>The following library books are overdue:</p><ul>${list}</ul><p>Please contact the library to arrange their return.</p>`,
-      });
       await prisma.overdueReminder.createMany({
-        data: borrowerItems.map((item) => ({ loanItemId: item.id, reminderDay })),
+        data: borrowerItems.map((item) => ({ tenantId: schoolId, loanItemId: item.id, reminderDay })),
       });
       sent += 1;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        console.warn(`Overdue reminders were already recorded for patron ${patron.id} on ${reminderDay}.`);
+        console.warn("Overdue reminders were already recorded for this tenant and day.", { tenantId: schoolId });
         continue;
       }
-      console.error(`Unable to send overdue reminder for patron ${patron.id}:`, error);
+      console.error("Unable to record overdue reminder delivery.", { tenantId: schoolId });
       skipped += 1;
     }
   }

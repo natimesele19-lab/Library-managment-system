@@ -5,7 +5,10 @@ import { prisma } from "./prisma.js";
 export type AuthRequest = Request & { user?: { id: string; role: string; patronId?: string }; tenantId?: string | null };
 
 export async function authenticate(req: AuthRequest, res: Response, next: NextFunction) {
-  const token = req.header("authorization")?.replace(/^Bearer\s+/i, "");
+  const cookieHeader = req.header("cookie") || "";
+  const authCookie = cookieHeader.split(";").map((entry) => entry.trim()).find((entry) => entry.startsWith("library_auth="));
+  const cookieToken = authCookie ? decodeURIComponent(authCookie.slice("library_auth=".length)) : "";
+  const token = req.header("authorization")?.replace(/^Bearer\s+/i, "") || cookieToken;
   if (!token) {
     res.status(401).json({ error: "Authentication required." });
     return;

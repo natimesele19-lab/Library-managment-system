@@ -3,7 +3,7 @@ import { ExternalLink, FileText, LayoutGrid, List, Pencil, Plus, Search, Trash2 
 import type { ApiRecord } from "./api";
 import { ResourceCover } from "./ResourceCover";
 import { PaginationControls } from "./PaginationControls";
-import { api } from "./api";
+import { api, safeErrorMessage } from "./api";
 
 type ExamSheetRow = ApiRecord & { [key: string]: unknown };
 
@@ -40,7 +40,7 @@ export function ExamSheetsPage({ records, loading, query, setQuery, busy, librar
     void api.get<ExamSheetRow[]>("/exam-sheets").then((sheets) => {
       if (active) setKnownCategories(sheets.map((sheet) => String(sheet.category || "").trim()).filter(Boolean));
     }).catch((cause: unknown) => {
-      if (active) setCategoryLoadError(cause instanceof Error ? cause.message : t("noExamSheets"));
+      if (active) setCategoryLoadError(safeErrorMessage(cause, t("noExamSheets")));
     });
     return () => { active = false; };
   }, [t]);

@@ -321,6 +321,7 @@ model LibrarySetting {
   appTitle        String   @default("Library Management")
   defaultLanguage String   @default("en")
   finePerDay      Float    @default(5)
+  operationsSettings String @default("{}")
   englishText     String   @default("{}")
   amharicText     String   @default("{}")
   omText          String   @default("{}")

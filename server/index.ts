@@ -18,6 +18,11 @@ import { authenticate, requireAdmin, requirePlatformAdmin, requireStaff, type Au
 import { prisma } from "./prisma.js";
 import { sendDailyOverdueReminders } from "./reminders.js";
 import {
+  getOperationsSettings,
+  isWithinQuietHours,
+  normalizeOperationsSettings,
+} from "./operations-settings.js";
+import {
   ethiopianPhoneLookupVariants, generateTemporaryPassword, normalizeEthiopianPhone, passwordResetMessage,
   sendSms, smsLanguage, temporaryPasswordMessage,
 } from "./sms.js";
@@ -25,6 +30,18 @@ import { currentTenantId, runWithTenant } from "./tenant-context.js";
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
+const cookieOptions = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "strict" as const,
+  path: "/",
+};
+function setAuthCookie(res: Response, token: string, maxAge = 8 * 60 * 60 * 1000) {
+  res.cookie("library_auth", token, { ...cookieOptions, maxAge });
+}
+function setPurposeCookie(res: Response, name: "library_reset" | "library_setup", token: string) {
+  res.cookie(name, token, { ...cookieOptions, maxAge: 10 * 60 * 1000 });
+}
 const uploadDirectory = path.resolve(process.env.UPLOAD_DIR || "uploads");
 const cloudinaryConfigured = Boolean(
   process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET,
@@ -68,6 +85,8 @@ const vapidConfiguration = () => ({
 });
 type PushPayload = { title: string; body: string; url?: string };
 async function sendSchoolPush(schoolId: string, target: Prisma.PushSubscriptionWhereInput, payload: PushPayload): Promise<void> {
+  const operations = await getOperationsSettings(schoolId);
+  if (!operations.pushNotifications || isWithinQuietHours(operations)) return;
   const vapid = vapidConfiguration();
   if (!vapid.publicKey || !vapid.privateKey || !vapid.subject) {
     console.warn("Web Push is disabled because VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, or VAPID_SUBJECT is missing.");
@@ -132,6 +151,8 @@ async function notifyReservationStatus(
 }
 
 async function sendOverdueBookPushNotifications(schoolId: string): Promise<number> {
+  const operations = await getOperationsSettings(schoolId);
+  if (!operations.overdueAlerts || !operations.pushNotifications || isWithinQuietHours(operations)) return 0;
   const vapid = vapidConfiguration();
   if (!vapid.publicKey || !vapid.privateKey || !vapid.subject) return 0;
 
@@ -144,6 +165,9 @@ async function sendOverdueBookPushNotifications(schoolId: string): Promise<numbe
 
   const now = new Date();
   const reminderDay = now.toISOString().slice(0, 10);
+  const reminderCutoff = new Date(now);
+  reminderCutoff.setUTCHours(0, 0, 0, 0);
+  reminderCutoff.setUTCDate(reminderCutoff.getUTCDate() - operations.gracePeriodDays);
   const items = await prisma.loanItem.findMany({
     where: {
       tenantId: schoolId,
@@ -153,7 +177,7 @@ async function sendOverdueBookPushNotifications(schoolId: string): Promise<numbe
         is: {
           tenantId: schoolId,
           status: "ACTIVE",
-          dueDate: { lt: now },
+          dueDate: { lt: reminderCutoff },
           patron: {
             is: {
               tenantId: schoolId,
@@ -215,7 +239,7 @@ async function sendOverdueBookPushNotifications(schoolId: string): Promise<numbe
 
 async function runDailyOverdueNotifications(schoolId: string) {
   const [email, pushSent] = await Promise.all([
-    sendDailyOverdueReminders(),
+    sendDailyOverdueReminders(schoolId),
     sendOverdueBookPushNotifications(schoolId),
   ]);
   return { ...email, pushSent };
@@ -320,8 +344,18 @@ app.use("/api/auth/first-login-change", rateLimit({ windowMs: 15 * 60 * 1000, li
 app.use("/api/admin/change-password", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
 app.use("/api/portal/change-password", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
 app.use("/api/platform/profile", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
+app.use(["/api/auth", "/api/admin/change-password", "/api/portal/change-password"], (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
 
 app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+app.post("/api/auth/logout", (_req, res) => {
+  res.clearCookie("library_auth", cookieOptions);
+  res.clearCookie("library_reset", cookieOptions);
+  res.clearCookie("library_setup", cookieOptions);
+  res.json({ message: "Signed out." });
+});
 app.use("/api/public", (req: Request, res: Response, next: NextFunction) => {
   const tenantId = req.header("x-tenant-id")?.trim() || "default";
   void prisma.tenant.findUnique({ where: { id: tenantId }, select: { id: true, active: true } }).then((tenant) => {
@@ -458,12 +492,15 @@ app.post("/api/auth/password-reset/verify", asyncRoute(async (req, res) => {
     secret,
     { subject: user.id, expiresIn: "10m", issuer: "library-management" },
   );
-  res.json({ resetToken });
+  setPurposeCookie(res, "library_reset", resetToken);
+  res.json({ message: "Verification complete." });
 }));
 
 app.post("/api/auth/password-reset/complete", asyncRoute(async (req, res) => {
-  const { resetToken, newPassword } = req.body as { resetToken?: unknown; newPassword?: unknown };
-  if (typeof resetToken !== "string" || typeof newPassword !== "string" ||
+  const resetToken = req.header("cookie")?.split(";").map((entry) => entry.trim()).find((entry) => entry.startsWith("library_reset="));
+  const cookieResetToken = resetToken ? decodeURIComponent(resetToken.slice("library_reset=".length)) : "";
+  const { newPassword } = req.body as { newPassword?: unknown };
+  if (!cookieResetToken || typeof newPassword !== "string" ||
       newPassword.length < 6 || Buffer.byteLength(newPassword, "utf8") > 72) {
     res.status(400).json({ error: "Choose a password with at least 6 characters and no more than 72 UTF-8 bytes." });
     return;
@@ -472,7 +509,7 @@ app.post("/api/auth/password-reset/complete", asyncRoute(async (req, res) => {
   if (!secret || secret.length < 32) throw new Error("JWT_SECRET must contain at least 32 characters.");
   let claims: { sub?: string; purpose?: string; challengeId?: string };
   try {
-    claims = jwt.verify(resetToken, secret, { issuer: "library-management" }) as typeof claims;
+    claims = jwt.verify(cookieResetToken, secret, { issuer: "library-management" }) as typeof claims;
   } catch {
     res.status(400).json({ error: "The password reset session is invalid or expired. Request a new code." });
     return;
@@ -503,6 +540,7 @@ app.post("/api/auth/password-reset/complete", asyncRoute(async (req, res) => {
     });
     if (updated.count !== 1) throw new ApiError(400, "The password reset session is invalid or expired.");
   });
+  res.clearCookie("library_reset", cookieOptions);
   res.json({ message: "Password reset successfully. You can now sign in." });
 }));
 
@@ -575,19 +613,23 @@ app.post("/api/auth/login", asyncRoute(async (req, res) => {
     const setupToken = jwt.sign({ purpose: "first-login" }, secret, {
       subject: user.id, expiresIn: "15m", issuer: "library-management",
     });
-    res.json({ mustChangePassword: true, setupToken });
+    setPurposeCookie(res, "library_setup", setupToken);
+    res.json({ mustChangePassword: true });
     return;
   }
   const token = jwt.sign({ role: user.role }, secret, { subject: user.id, expiresIn: "8h", issuer: "library-management" });
-  res.json({ token, user: {
+  setAuthCookie(res, token);
+  res.json({ user: {
     id: user.id, name: user.patron?.name || user.name, username: user.username || undefined, email: user.email, role: user.role,
     tenantId: user.tenantId, patronId: user.patronId || undefined, patronType: user.patron?.type, mustChangePassword: false,
   } });
 }));
 
 app.post("/api/auth/first-login-change", asyncRoute(async (req, res) => {
-  const { setupToken, newPassword } = req.body as { setupToken?: unknown; newPassword?: unknown };
-  if (typeof setupToken !== "string" || typeof newPassword !== "string" ||
+  const setupCookie = req.header("cookie")?.split(";").map((entry) => entry.trim()).find((entry) => entry.startsWith("library_setup="));
+  const setupToken = setupCookie ? decodeURIComponent(setupCookie.slice("library_setup=".length)) : "";
+  const { newPassword } = req.body as { newPassword?: unknown };
+  if (!setupToken || typeof newPassword !== "string" ||
       newPassword.length < 6 || Buffer.byteLength(newPassword, "utf8") > 72) {
     res.status(400).json({ error: "Choose a password with at least 6 characters and no more than 72 UTF-8 bytes." });
     return;
@@ -620,8 +662,9 @@ app.post("/api/auth/first-login-change", asyncRoute(async (req, res) => {
   });
   if (!user) { res.status(404).json({ error: "Account not found." }); return; }
   const token = jwt.sign({ role: user.role }, secret, { subject: user.id, expiresIn: "8h", issuer: "library-management" });
+  setAuthCookie(res, token);
+  res.clearCookie("library_setup", cookieOptions);
   res.json({
-    token,
     user: {
       id: user.id, name: user.patron?.name || user.name, username: user.username || undefined, email: user.email,
       role: user.role, tenantId: user.tenantId, patronId: user.patronId || undefined,
@@ -1007,6 +1050,51 @@ app.route("/api/admin/settings")
   .post(requireAdmin, saveAdminSettings)
   .put(requireAdmin, saveAdminSettings);
 app.put("/api/settings", requireAdmin, saveAdminSettings);
+app.route("/api/admin/operations-settings")
+  .get(requireAdmin, asyncRoute(async (req, res) => {
+    const tenantId = req.tenantId ?? currentTenantId() ?? "default";
+    const setting = await prisma.librarySetting.findUnique({
+      where: { tenantId },
+      select: { operationsSettings: true },
+    });
+    let stored: unknown;
+    try {
+      stored = setting?.operationsSettings ? JSON.parse(setting.operationsSettings) as unknown : {};
+    } catch {
+      stored = {};
+    }
+    const configured = Boolean(stored && typeof stored === "object" && Object.keys(stored).length);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ...normalizeOperationsSettings(stored), configured });
+  }))
+  .put(requireAdmin, asyncRoute(async (req, res) => {
+    const body = req.body as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        !Number.isInteger(body.defaultLoanDays) || (body.defaultLoanDays as number) < 1 || (body.defaultLoanDays as number) > 365 ||
+        !Number.isInteger(body.maxActiveLoans) || (body.maxActiveLoans as number) < 1 || (body.maxActiveLoans as number) > 100 ||
+        !Number.isInteger(body.gracePeriodDays) || (body.gracePeriodDays as number) < 0 || (body.gracePeriodDays as number) > 365 ||
+        (body.reservationApproval !== "manual" && body.reservationApproval !== "automatic") ||
+        ["overdueAlerts", "pushNotifications", "smsNotifications", "emailNotifications", "ethiopianCalendar"].some((key) => typeof body[key] !== "boolean") ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.quietHoursStart)) ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.quietHoursEnd)) ||
+        (body.currencyFormat !== "ETB" && body.currencyFormat !== "BIRR") ||
+        (body.timezone !== "UTC" && body.timezone !== "Africa/Addis_Ababa")) {
+      res.status(400).json({ error: "Review the borrowing and notification settings and try again." });
+      return;
+    }
+    const normalized = normalizeOperationsSettings(body);
+    const tenantId = req.tenantId ?? currentTenantId() ?? "default";
+    const saved = await prisma.librarySetting.upsert({
+      where: { tenantId },
+      create: { tenantId, operationsSettings: JSON.stringify(normalized) },
+      update: { operationsSettings: JSON.stringify(normalized) },
+      select: { operationsSettings: true },
+    });
+    const result = normalizeOperationsSettings(JSON.parse(saved.operationsSettings) as unknown);
+    await audit(req, "UPDATE", "OPERATIONS_SETTINGS", tenantId);
+    res.setHeader("Cache-Control", "no-store");
+    res.json(result);
+  }));
 app.route("/api/platform/settings")
   .get(requirePlatformAdmin, tenantRoute("default", getAdminSettings))
   .put(requirePlatformAdmin, tenantRoute("default", saveAdminSettings));
@@ -2164,6 +2252,12 @@ function parseDateOnly(value: unknown): Date | null {
   return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value ? null : date;
 }
 
+function addUtcDays(date: Date, days: number): Date {
+  const result = new Date(date);
+  result.setUTCDate(result.getUTCDate() + days);
+  return result;
+}
+
 app.get("/api/loans", asyncRoute(async (req, res) => {
   const status = typeof req.query.status === "string" ? req.query.status : "ALL";
   if (!["ALL", "ACTIVE", "OVERDUE", "RETURNED"].includes(status)) { res.status(400).json({ error: "Invalid loan status filter." }); return; }
@@ -2193,7 +2287,7 @@ app.get("/api/loans", asyncRoute(async (req, res) => {
   } : {};
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
-  const finePerDay = await getFinePerDay();
+  const [finePerDay, operations] = await Promise.all([getFinePerDay(), getOperationsSettings(req.tenantId ?? currentTenantId() ?? "default")]);
   const loans = await prisma.loan.findMany({
     where: {
       ...borrowerWhere,
@@ -2206,7 +2300,7 @@ app.get("/api/loans", asyncRoute(async (req, res) => {
   });
   const items = loans.flatMap((loan) => loan.loanItems.map((item) => {
     const paid = item.payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
-    const fine = calculateCurrentFine(Number(item.fine), loan.dueDate, item.returnedAt, finePerDay, today);
+    const fine = calculateCurrentFine(Number(item.fine), loan.dueDate, item.returnedAt, finePerDay, today, operations.gracePeriodDays);
     return {
       id: item.id, loanItemId: item.id, loanId: loan.id, itemType: item.bookId ? "BOOK" : "EXAM_SHEET",
       title: item.book?.title ?? item.examSheet?.title ?? "Unknown item", author: item.book?.author ?? item.examSheet?.subject ?? "",
@@ -2282,6 +2376,12 @@ app.put("/api/loans/items/:id", requireStaff, asyncRoute(async (req, res) => {
   if (borrowDate !== undefined && !parsedBorrowDate) {
     res.status(400).json({ error: "Enter a valid borrow date." });
     return;
+  }
+  const operations = await getOperationsSettings(req.tenantId ?? currentTenantId() ?? "default");
+  const renewalLimit = new Date();
+  renewalLimit.setUTCHours(0, 0, 0, 0);
+  if (parsedDueDate > addUtcDays(renewalLimit, operations.defaultLoanDays)) {
+    throw new ApiError(400, "The due date exceeds the library's maximum loan period.", "LOAN_TERM_EXCEEDED");
   }
   const loan = await prisma.$transaction(async (transaction) => {
     const item = await transaction.loanItem.findFirst({
@@ -2375,9 +2475,9 @@ app.get("/api/portal/loans", asyncRoute(async (req, res) => {
   });
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
-  const finePerDay = await getFinePerDay();
+  const [finePerDay, operations] = await Promise.all([getFinePerDay(), getOperationsSettings(req.tenantId ?? currentTenantId() ?? "default")]);
   res.json(loans.flatMap((loan) => loan.loanItems.map((item) => {
-    const fine = calculateCurrentFine(Number(item.fine), loan.dueDate, item.returnedAt, finePerDay, today);
+    const fine = calculateCurrentFine(Number(item.fine), loan.dueDate, item.returnedAt, finePerDay, today, operations.gracePeriodDays);
     const paid = item.payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
     return {
       id: item.id,
@@ -2469,14 +2569,19 @@ app.post("/api/portal/reservations", asyncRoute(async (req, res) => {
     ]);
   if (!item) { res.status(404).json({ error: isBook ? "Book not found." : "Exam sheet not found." }); return; }
   if (previousRequest) { res.status(409).json({ error: "You already have an active request for this item." }); return; }
+  const approvalPolicy = await getOperationsSettings(req.tenantId ?? currentTenantId() ?? "default");
   const reservation = await prisma.bookReservation.create({
-    data: { patronId, ...(isBook ? { bookId } : { examSheetId }) },
+    data: {
+      patronId,
+      status: approvalPolicy.reservationApproval === "automatic" ? "RESERVED" : "REQUESTED",
+      ...(isBook ? { bookId } : { examSheetId }),
+    },
     include: {
       book: { select: { id: true, title: true, author: true } },
       examSheet: { select: { id: true, title: true, subject: true } },
     },
   });
-  if (req.tenantId) {
+  if (req.tenantId && reservation.status === "REQUESTED") {
     const item = reservation.book || reservation.examSheet;
     await notifyNewReservation(
       req.tenantId,
@@ -2484,6 +2589,9 @@ app.post("/api/portal/reservations", asyncRoute(async (req, res) => {
       isBook ? "Book" : "Exam sheet",
       item?.title || "an item",
     );
+  }
+  if (req.tenantId && reservation.status === "RESERVED") {
+    await notifyReservationStatus(req.tenantId, req.user?.id, "RESERVED", reservation.book?.title || reservation.examSheet?.title || "your item");
   }
   res.status(201).json(reservation);
 }));
@@ -2552,9 +2660,10 @@ app.put("/api/reservations/:id", requireStaff, asyncRoute(async (req, res) => {
     return;
   }
   if (status === "FULFILLED") {
+    const operations = await getOperationsSettings(req.tenantId ?? currentTenantId() ?? "default");
     const requestedDueDate = req.body.dueDate;
     const dueDate = requestedDueDate === undefined
-      ? new Date(Date.now() + 14 * 86_400_000)
+      ? addUtcDays(new Date(), operations.defaultLoanDays)
       : typeof requestedDueDate === "string" && !Number.isNaN(Date.parse(requestedDueDate))
         ? new Date(requestedDueDate)
         : null;
@@ -2563,6 +2672,9 @@ app.put("/api/reservations/:id", requireStaff, asyncRoute(async (req, res) => {
     if (!dueDate || dueDate.getTime() < earliestDueDate.getTime()) {
       res.status(400).json({ error: "A valid due date on or after today is required to issue a reservation." });
       return;
+    }
+    if (dueDate > addUtcDays(earliestDueDate, operations.defaultLoanDays)) {
+      throw new ApiError(400, "The due date exceeds the library's maximum loan period.", "LOAN_TERM_EXCEEDED");
     }
     const result = await prisma.$transaction(async (transaction) => {
       const existing = await transaction.bookReservation.findUnique({
@@ -2578,6 +2690,13 @@ app.put("/api/reservations/:id", requireStaff, asyncRoute(async (req, res) => {
         throw new ApiError(409, `Reservation cannot be issued from ${existing.status}.`);
       }
       if (!existing.patron.active) throw new ApiError(409, "An inactive patron cannot receive a loan.");
+      const tenantId = currentTenantId() ?? "default";
+      const currentItems = await transaction.loanItem.count({
+        where: { tenantId, returnedAt: null, loan: { tenantId, patronId: existing.patronId, status: "ACTIVE" } },
+      });
+      if (currentItems + 1 > operations.maxActiveLoans) {
+        throw new ApiError(409, "This borrower has reached the maximum number of active loans.", "LOAN_LIMIT_REACHED");
+      }
       const itemId = existing.bookId || existing.examSheetId;
       if (!itemId) throw new ApiError(409, "The reserved item is missing.");
       const isBook = Boolean(existing.bookId);
@@ -2665,17 +2784,30 @@ app.post("/api/loans", asyncRoute(async (req, res) => {
       return [{ type: item.type, id: item.id }];
     })
     : Array.isArray(bookIds) ? bookIds.map((id: unknown) => ({ type: "BOOK", id })) : [];
-  const earliestDueDate = new Date();
-  earliestDueDate.setUTCHours(0, 0, 0, 0);
-  const parsedDueDate = parseDateOnly(dueDate);
-  if (typeof patronId !== "string" || !patronId || requestedItems.length < 1 || requestedItems.length > 20 || !parsedDueDate || parsedDueDate < earliestDueDate) {
-    res.status(400).json({ error: "A borrower, 1–20 items, and a valid due date are required." });
+  if (typeof patronId !== "string" || !patronId || requestedItems.length < 1 || requestedItems.length > 20) {
+    res.status(400).json({ error: "A borrower and 1–20 items are required." });
     return;
   }
   const parsedBorrowDate = borrowDate === undefined ? new Date() : parseDateOnly(borrowDate);
   if (!parsedBorrowDate) {
     res.status(400).json({ error: "Enter a valid borrow date." });
     return;
+  }
+  const operations = await getOperationsSettings(req.tenantId ?? currentTenantId() ?? "default");
+  const requestedDueDate = dueDate === undefined ? null : parseDateOnly(dueDate);
+  if (dueDate !== undefined && !requestedDueDate) {
+    res.status(400).json({ error: "Enter a valid due date." });
+    return;
+  }
+  const parsedDueDate = requestedDueDate ?? addUtcDays(parsedBorrowDate, operations.defaultLoanDays);
+  const earliestDueDate = new Date();
+  earliestDueDate.setUTCHours(0, 0, 0, 0);
+  if (parsedDueDate < earliestDueDate) {
+    res.status(400).json({ error: "A valid due date on or after today is required." });
+    return;
+  }
+  if (parsedDueDate > addUtcDays(parsedBorrowDate, operations.defaultLoanDays)) {
+    throw new ApiError(400, "The due date exceeds the library's maximum loan period.", "LOAN_TERM_EXCEEDED");
   }
   if (patronType !== "STUDENT" && patronType !== "TEACHER") {
     res.status(400).json({ error: "Invalid patron type." });
@@ -2691,6 +2823,13 @@ app.post("/api/loans", asyncRoute(async (req, res) => {
     const patron = await transaction.patron.findFirst({ where: { id: patronId, active: true } });
     if (!patron) throw new ApiError(404, "Active patron not found.");
     if (patron.type !== patronType) throw new ApiError(409, `This borrowing is restricted to ${patronType.toLowerCase()} patrons.`);
+    const tenantId = currentTenantId() ?? "default";
+    const currentItems = await transaction.loanItem.count({
+      where: { tenantId, returnedAt: null, loan: { tenantId, patronId, status: "ACTIVE" } },
+    });
+    if (currentItems + requestedItems.length > operations.maxActiveLoans) {
+      throw new ApiError(409, "This borrower has reached the maximum number of active loans.", "LOAN_LIMIT_REACHED");
+    }
     for (const item of requestedItems) {
       if (item.type === "BOOK") {
         const updated = await transaction.book.updateMany({ where: { id: item.id as string, availableCopies: { gt: 0 } }, data: { availableCopies: { decrement: 1 } } });
@@ -2762,13 +2901,16 @@ app.post("/api/loans/scan/return", asyncRoute(async (req, res) => {
 app.post("/api/loans/items/:id/fines/pay", asyncRoute(async (req, res) => {
   const amount = roundMoney(Number(req.body.amount));
   if (!Number.isFinite(amount) || amount <= 0) { res.status(400).json({ error: "Payment must be a positive amount." }); return; }
-  const finePerDay = await getFinePerDay();
+  const [finePerDay, operations] = await Promise.all([
+    getFinePerDay(),
+    getOperationsSettings(req.tenantId ?? currentTenantId() ?? "default"),
+  ]);
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
   const { payment, borrowerType } = await prisma.$transaction(async (transaction) => {
     const item = await transaction.loanItem.findUnique({ where: { id: req.params.id }, include: { payments: true, loan: true } });
     if (!item) throw new ApiError(404, "Loan item not found.");
-    const fine = calculateCurrentFine(Number(item.fine), item.loan.dueDate, item.returnedAt, finePerDay, today);
+    const fine = calculateCurrentFine(Number(item.fine), item.loan.dueDate, item.returnedAt, finePerDay, today, operations.gracePeriodDays);
     if (fine > Number(item.fine)) await transaction.loanItem.update({ where: { id: item.id }, data: { fine } });
     const balance = fine - item.payments.reduce((sum, entry) => sum + Number(entry.amount), 0);
     if (amount > balance) throw new ApiError(409, "Payment cannot exceed the outstanding fine.");
@@ -3283,7 +3425,10 @@ function roundMoney(amount: number): number {
 }
 async function getFinePerDay(): Promise<number> {
   try {
-    const settings = await prisma.librarySetting.findFirst({ select: { finePerDay: true } });
+    const settings = await prisma.librarySetting.findUnique({
+      where: { tenantId: currentTenantId() ?? "default" },
+      select: { finePerDay: true },
+    });
     return settings?.finePerDay ?? defaultFinePerDay;
   } catch (error) {
     if (!isMissingLibrarySettingColumn(error)) throw error;
@@ -3291,11 +3436,11 @@ async function getFinePerDay(): Promise<number> {
     return defaultFinePerDay;
   }
 }
-function calculateCurrentFine(recordedFine: number, dueDate: Date, returnedAt: Date | null, finePerDay: number, today: Date): number {
+function calculateCurrentFine(recordedFine: number, dueDate: Date, returnedAt: Date | null, finePerDay: number, today: Date, gracePeriodDays = 0): number {
   if (returnedAt) return recordedFine;
   const dueDay = new Date(dueDate);
   dueDay.setUTCHours(0, 0, 0, 0);
-  const overdueDays = Math.max(0, Math.floor((today.getTime() - dueDay.getTime()) / 86_400_000));
+  const overdueDays = Math.max(0, Math.floor((today.getTime() - dueDay.getTime()) / 86_400_000) - gracePeriodDays);
   return Math.max(recordedFine, roundMoney(overdueDays * finePerDay));
 }
 async function returnLoanItem(id: string) {
@@ -3303,7 +3448,8 @@ async function returnLoanItem(id: string) {
   return returned;
 }
 async function returnLoanItems(ids: string[]) {
-  const finePerDay = await getFinePerDay();
+  const tenantId = currentTenantId() ?? "default";
+  const [finePerDay, operations] = await Promise.all([getFinePerDay(), getOperationsSettings(tenantId)]);
   return prisma.$transaction(async (transaction) => {
     const returned = [];
     for (const id of ids) {
@@ -3315,7 +3461,7 @@ async function returnLoanItems(ids: string[]) {
       const dueDay = new Date(current.loan.dueDate);
       today.setUTCHours(0, 0, 0, 0);
       dueDay.setUTCHours(0, 0, 0, 0);
-      const daysLate = Math.max(0, Math.floor((today.getTime() - dueDay.getTime()) / 86_400_000));
+      const daysLate = Math.max(0, Math.floor((today.getTime() - dueDay.getTime()) / 86_400_000) - operations.gracePeriodDays);
       const updated = await transaction.loanItem.update({
         where: { id: current.id },
         data: { returnedAt, fine: roundMoney(daysLate * finePerDay) },
@@ -3386,11 +3532,14 @@ async function validateCustomFields(entity: FormEntity, value: unknown, create: 
 }
 
 class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
 }
 
 app.use((error: unknown, req: Request, res: Response, _next: NextFunction) => {
-  if (error instanceof ApiError) { res.status(error.status).json({ error: error.message }); return; }
+  if (error instanceof ApiError) {
+    res.status(error.status).json({ error: error.message, ...(error.code ? { errorCode: error.code } : {}) });
+    return;
+  }
   if (error instanceof multer.MulterError) { res.status(400).json({ error: error.code === "LIMIT_FILE_SIZE" ? "File exceeds the 50 MB upload limit." : error.message }); return; }
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
     if (error.code === "P2002") { res.status(409).json({ error: "A record with this unique value already exists." }); return; }

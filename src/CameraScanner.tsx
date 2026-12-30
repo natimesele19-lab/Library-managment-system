@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { safeErrorMessage } from "./api";
 import { BrowserMultiFormatReader } from "@zxing/browser";
 import { Camera, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -32,7 +33,7 @@ export function CameraScanner({ onClose, onScan }: { onClose: () => void; onScan
       if (stopped) cameraControls.stop();
       else setStarting(false);
     }).catch((cause: unknown) => {
-      if (!stopped) setError(cause instanceof Error ? cause.message : t("cameraUnavailable"));
+      if (!stopped) setError(safeErrorMessage(cause, t("cameraUnavailable")));
       setStarting(false);
     });
 

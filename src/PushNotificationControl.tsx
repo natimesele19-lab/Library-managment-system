@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Bell, BellOff } from "lucide-react";
-import { api, request } from "./api";
+import { api, request, safeErrorMessage } from "./api";
 
 type PushKeyResponse = { publicKey: string | null; configured: boolean };
 type PushState = NotificationPermission | "unsupported";
@@ -40,7 +40,7 @@ export function PushNotificationControl({ t }: { t: (key: string) => string }) {
         if (active) setSubscribed(Boolean(subscription));
       }
     }).catch((cause: unknown) => {
-      if (active) setError(cause instanceof Error ? cause.message : t("pushConfigMissing"));
+      if (active) setError(safeErrorMessage(cause, t("pushConfigMissing")));
     });
     return () => { active = false; };
   }, [t]);
@@ -73,7 +73,7 @@ export function PushNotificationControl({ t }: { t: (key: string) => string }) {
       await api.post("/push/subscriptions", subscription.toJSON());
       setSubscribed(true);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("pushConfigMissing"));
+      setError(safeErrorMessage(cause, t("pushConfigMissing")));
     } finally {
       setBusy(false);
     }
@@ -98,7 +98,7 @@ export function PushNotificationControl({ t }: { t: (key: string) => string }) {
       }
       setSubscribed(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("pushConfigMissing"));
+      setError(safeErrorMessage(cause, t("pushConfigMissing")));
     } finally {
       setBusy(false);
     }

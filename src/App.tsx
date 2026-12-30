@@ -11,7 +11,7 @@ import {
   Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip,
   XAxis, YAxis,
 } from "recharts";
-import { api, download, request, setApiTenantId, type ApiRecord } from "./api";
+import { api, download, request, safeErrorMessage, setApiTenantId, type ApiRecord } from "./api";
 import i18n, { getSafeTranslation } from "./i18n";
 import { contrastingText, DEFAULT_LIBRARY_SETTINGS, DEFAULT_PLATFORM_CUSTOMIZATION, PLATFORM_PALETTES, PLATFORM_NAME, useSettings, type BrandColors, type LibrarySettings, type PlatformCustomization } from "./SettingsContext";
 import { CameraScanner } from "./CameraScanner";
@@ -328,7 +328,7 @@ function MediaPreviewDialog({ preview, onClose, t }: {
         await viewer.requestFullscreen();
       }
     } catch (cause) {
-      setFullscreenError(cause instanceof Error ? cause.message : "Unable to change fullscreen mode.");
+      setFullscreenError(safeErrorMessage(cause, t("apiRequestFailed")));
     }
   }
 
@@ -550,7 +550,7 @@ function InstallAppControl({ t }: { t: (key: string) => string }) {
       setInstallPrompt(null);
       if (choice.outcome === "accepted") setInstalled(true);
     } catch (cause) {
-      setInstallError(cause instanceof Error ? cause.message : t("installFailed"));
+      setInstallError(safeErrorMessage(cause, t("installFailed")));
       setShowHelp(true);
     }
   }
@@ -598,27 +598,27 @@ function Login({ onLogin, onBackToLanding, logoUrl, colors }: {
     setError("");
     try {
       if (view === "login") {
-        const result = await api.post<{ token?: string; user?: Account; mustChangePassword?: boolean; setupToken?: string }>("/auth/login", { identifier, password });
-        if (result.mustChangePassword && result.setupToken) {
-          setSetupToken(result.setupToken);
+        const result = await api.post<{ user?: Account; mustChangePassword?: boolean }>("/auth/login", { identifier, password });
+        if (result.mustChangePassword) {
+          setSetupToken("cookie");
           setView("firstChange");
           setPassword("");
           setNotice("");
           return;
         }
-        if (!result.token || !result.user) throw new Error("Unable to sign in.");
-        localStorage.setItem("library-token", result.token);
+        if (!result.user) throw new Error("Unable to sign in.");
+        localStorage.removeItem("library-token");
         localStorage.setItem("library-user", JSON.stringify(result.user));
-        onLogin(result.token, result.user);
+        onLogin("cookie", result.user);
       } else if (view === "firstChange") {
         if (newPassword !== confirmPassword) {
           setError(t("passwordMismatch"));
           return;
         }
-        const result = await api.post<{ token: string; user: Account }>("/auth/first-login-change", { setupToken, newPassword });
-        localStorage.setItem("library-token", result.token);
+        const result = await api.post<{ user: Account }>("/auth/first-login-change", { setupToken, newPassword });
+        localStorage.removeItem("library-token");
         localStorage.setItem("library-user", JSON.stringify(result.user));
-        onLogin(result.token, result.user);
+        onLogin("cookie", result.user);
       } else if (view === "resetRequest") {
         const languageCode = (i18n.resolvedLanguage || i18n.language).split("-")[0];
         const language = languageCode === "am" || languageCode === "om" ? languageCode : "en";
@@ -626,8 +626,8 @@ function Login({ onLogin, onBackToLanding, logoUrl, colors }: {
         setView("resetVerify");
         setNotice(t("otpSentNotice"));
       } else if (view === "resetVerify") {
-        const result = await api.post<{ resetToken: string }>("/auth/password-reset/verify", { phone, code });
-        setResetToken(result.resetToken);
+        await api.post<{ message: string }>("/auth/password-reset/verify", { phone, code });
+        setResetToken("cookie");
         setView("resetPassword");
         setNotice("");
       } else {
@@ -647,7 +647,7 @@ function Login({ onLogin, onBackToLanding, logoUrl, colors }: {
         setNotice(t("passwordResetSuccess"));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to sign in.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -697,7 +697,7 @@ function Login({ onLogin, onBackToLanding, logoUrl, colors }: {
             <div className="field"><label htmlFor="reset-phone">{t("phone")}</label><input id="reset-phone" type="tel" autoComplete="tel" required value={phone} onChange={(event) => setPhone(event.target.value)} /></div>
           </> : view === "resetVerify" ? <>
             <p className="login-help">{t("otpSentNotice")}</p>
-            <div className="field"><label htmlFor="reset-code">{t("verificationCode")}</label><input id="reset-code" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))} /></div>
+            <div className="field"><label htmlFor="reset-code">{t("verificationCode")}</label><input id="reset-code" type="password" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))} /></div>
           </> : <>
             <p className="login-help">{t("changePasswordHelp")}</p>
             <div className="field"><label htmlFor="reset-new-password">{t("newPassword")}</label><input id="reset-new-password" type="password" autoComplete="new-password" minLength={6} maxLength={72} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></div>
@@ -765,7 +765,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
       setMetrics(overview);
       setTenants(schoolList);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to load platform data.");
+      setError(safeErrorMessage(cause, t("apiRequestFailed")));
     } finally {
       setLoading(false);
     }
@@ -798,7 +798,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
       setSuccess(t("schoolCreated"));
       await reload();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to create the school.");
+      setError(safeErrorMessage(cause, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -826,7 +826,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
       setSuccess(t("schoolProfileSaved"));
       await reload();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to update the school.");
+      setError(safeErrorMessage(cause, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -841,7 +841,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
       setSuccess(t("schoolStatusUpdated", { name: tenant.name, status: tenant.active ? t("suspended").toLowerCase() : t("active").toLowerCase() }));
       await reload();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to change school status.");
+      setError(safeErrorMessage(cause, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -860,7 +860,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
       setDeleteConfirmation("");
       await reload();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("deleteSchoolFailed"));
+      setError(safeErrorMessage(cause, t("deleteSchoolFailed")));
     } finally {
       setBusy(false);
     }
@@ -876,7 +876,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
       setSettingsDraft(saved);
       setSuccess(t("globalSettingsSaved"));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to save global settings.");
+      setError(safeErrorMessage(cause, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -892,7 +892,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
       setCustomizationDraft(saved);
       setSuccess(t("customizationSaved"));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("customizationSaveFailed"));
+      setError(safeErrorMessage(cause, t("customizationSaveFailed")));
     } finally {
       setBusy(false);
     }
@@ -909,7 +909,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
       setSettingsDraft((current) => ({ ...current, logoUrl }));
       setSuccess(t("logoUploaded"));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to upload the logo.");
+      setError(safeErrorMessage(cause, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -953,7 +953,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
       setProfileDraft((current) => ({ ...current, username: saved.username, email: saved.email, currentPassword: "" }));
       setSuccess(t("profileSaved"));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("profileSaveFailed"));
+      setError(safeErrorMessage(cause, t("profileSaveFailed")));
     } finally {
       setBusy(false);
     }
@@ -976,7 +976,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
       setProfilePassword({ currentPassword: "", newPassword: "", confirmPassword: "" });
       setSuccess(t("passwordChanged"));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("passwordChangeFailed"));
+      setError(safeErrorMessage(cause, t("passwordChangeFailed")));
     } finally {
       setBusy(false);
     }
@@ -1085,7 +1085,7 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
                   setBusy(true);
                   setError("");
                   void uploadLibraryLogo(file, "/platform/upload").then((logoUrl) => setTenantDraft((current) => ({ ...current, logoUrl })))
-                    .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : t("logoUploadError")))
+                    .catch((cause: unknown) => setError(safeErrorMessage(cause, t("logoUploadError"))))
                     .finally(() => setBusy(false));
                 }} /></label>
                 <button type="button" className="button button-danger" disabled={busy || !tenantDraft.logoUrl}
@@ -1238,10 +1238,10 @@ function PlatformAdminDashboard({ settings, customization, account, darkMode, on
 function App() {
   const { t } = useTranslation();
   const { settings: librarySettings, setSettings: setLibrarySettings, customization, savePlatformCustomization, setLanguage, saveSettings, changeAdminPassword } = useSettings();
-  const [token, setToken] = useState(() => localStorage.getItem("library-token"));
+  const [token, setToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<Account | null>(savedAccount);
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem("library-theme") === "dark");
-  const [sessionLoading, setSessionLoading] = useState(Boolean(localStorage.getItem("library-token")) && !savedAccount());
+  const [sessionLoading, setSessionLoading] = useState(false);
   const [loginPage, setLoginPage] = useState(() => window.location.pathname === "/login");
   const [activeTenantId, setActiveTenantId] = useState(() => localStorage.getItem("library-active-tenant"));
   const [page, setPage] = useState<Page>("dashboard");
@@ -1376,7 +1376,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!token || currentUser) return;
+    if (currentUser) return;
     let cancelled = false;
     void api.get<Account>("/auth/me").then((account) => {
       if (cancelled) return;
@@ -1384,7 +1384,6 @@ function App() {
       setCurrentUser(account);
     }).catch(() => {
       if (cancelled) return;
-      localStorage.removeItem("library-token");
       localStorage.removeItem("library-user");
       window.history.replaceState({}, "", "/");
       setLoginPage(false);
@@ -1393,7 +1392,7 @@ function App() {
       if (!cancelled) setSessionLoading(false);
     });
     return () => { cancelled = true; };
-  }, [token, currentUser]);
+  }, [currentUser]);
 
   useEffect(() => {
     if (currentUser?.role !== "SUPER_ADMIN") return;
@@ -1407,7 +1406,7 @@ function App() {
     void api.get<LibrarySettings>("/platform/settings").then((settings) => {
       if (!cancelled) setLibrarySettings(settings);
     }).catch((cause: unknown) => {
-      if (!cancelled) setError(cause instanceof Error ? cause.message : "Unable to load platform settings.");
+      if (!cancelled) setError(safeErrorMessage(cause, t("apiRequestFailed")));
     });
     return () => { cancelled = true; };
   }, [token, currentUser?.role, activeTenantId, setLibrarySettings]);
@@ -1420,7 +1419,7 @@ function App() {
     void api.get<LibrarySettings>(endpoint).then((settings) => {
       if (!cancelled) setLibrarySettings(settings);
     }).catch((cause: unknown) => {
-      if (!cancelled) setError(cause instanceof Error ? cause.message : "Unable to load school settings.");
+      if (!cancelled) setError(safeErrorMessage(cause, t("apiRequestFailed")));
     });
     return () => { cancelled = true; };
   }, [token, currentUser?.id, currentUser?.role, currentUser?.tenantId, setLibrarySettings]);
@@ -1490,7 +1489,7 @@ function App() {
         }
       }
     } catch (err) {
-      if (isCurrentLoad()) setError(err instanceof Error ? err.message : t("apiOffline"));
+      if (isCurrentLoad()) setError(safeErrorMessage(err, t("apiOffline")));
     } finally {
       if (isCurrentLoad()) setLoading(false);
     }
@@ -1561,6 +1560,7 @@ function App() {
   }, [records, page, isDataPage, statusFilter, mediaCategoryFilter, query]);
 
   const signOut = () => {
+    void api.post("/auth/logout", {});
     localStorage.removeItem("library-token");
     localStorage.removeItem("library-user");
     setApiTenantId(null);
@@ -1592,7 +1592,7 @@ function App() {
     } catch (cause) {
       setApiTenantId(null);
       setActiveTenantId(null);
-      setError(cause instanceof Error ? cause.message : "Unable to open the selected school.");
+      setError(safeErrorMessage(cause, t("apiRequestFailed")));
     }
   }
 
@@ -1651,7 +1651,7 @@ function App() {
     try {
       localStorage.setItem(notificationStorageKey, JSON.stringify(nextIds));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("notificationClearSaveFailed"));
+      setError(safeErrorMessage(cause, t("notificationClearSaveFailed")));
     }
   };
   const selectedItem = navItems.find((item) => item.page === page);
@@ -1711,7 +1711,7 @@ function App() {
         : saved.onboardingSmsSent === false ? t("temporaryPasswordSmsNotSent") : t("recordSaved"));
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to save record.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -1737,7 +1737,7 @@ function App() {
         setRecords((current) => current.map((record) => record.id === editing.id ? { ...record, filePath: result.secure_url } : record));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to upload the file.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -1753,7 +1753,7 @@ function App() {
       if (page === "media") setRecords((current) => current.filter((item) => item.id !== record.id));
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to delete record.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     }
   }
 
@@ -1763,7 +1763,7 @@ function App() {
       setSuccess(t("returnSuccess"));
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to return this book.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     }
   }
 
@@ -1778,7 +1778,7 @@ function App() {
       setSuccess(`${t("returnBatchSuccess")} ${t("fine")}: ${formatMoney(totalFine, t("ethiopianBirr"))}.`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to return selected books.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -1795,7 +1795,7 @@ function App() {
       setSelectedIds([]);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("unableToClearHistory"));
+      setError(safeErrorMessage(err, t("unableToClearHistory")));
     } finally {
       setBusy(false);
     }
@@ -1811,7 +1811,7 @@ function App() {
       setSuccess(t("recordDeleted"));
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("unableToDeleteRecord"));
+      setError(safeErrorMessage(err, t("unableToDeleteRecord")));
     } finally {
       setBusy(false);
     }
@@ -1846,7 +1846,7 @@ function App() {
       setSuccess(t("recordSaved"));
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to update borrowing record.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -1863,7 +1863,7 @@ function App() {
       setSuccess(t(status === "RESERVED" ? "reservationApprovedNotice" : status === "FULFILLED" ? "reservationIssuedNotice" : "reservationCancelledNotice"));
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("reservationFailed"));
+      setError(safeErrorMessage(err, t("reservationFailed")));
     } finally {
       setBusy(false);
     }
@@ -1878,7 +1878,7 @@ function App() {
       setRecords((current) => current.filter((record) => record.id !== reservation.id));
       setSuccess(t("reservationDeleted"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("reservationFailed"));
+      setError(safeErrorMessage(err, t("reservationFailed")));
     } finally {
       setBusy(false);
     }
@@ -1893,7 +1893,7 @@ function App() {
       setRecords((current) => current.filter((record) => record.status === "REQUESTED" || record.status === "RESERVED"));
       setSuccess(`${result.deletedCount} ${t("reservationHistoryCleared")}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("reservationFailed"));
+      setError(safeErrorMessage(err, t("reservationFailed")));
     } finally {
       setBusy(false);
     }
@@ -1908,7 +1908,7 @@ function App() {
       setSuccess(t("settingsSaved"));
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to save library settings.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
       return false;
     } finally {
       setBusy(false);
@@ -1923,7 +1923,7 @@ function App() {
       setSuccess(t("passwordChanged"));
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("passwordChangeFailed"));
+      setError(safeErrorMessage(err, t("passwordChangeFailed")));
       return false;
     } finally {
       setBusy(false);
@@ -1944,7 +1944,7 @@ function App() {
       setSuccess(t("finePaymentSaved"));
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to record fine payment.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -1968,7 +1968,7 @@ function App() {
       setAvailableBooks(books.filter((book) => Number(book.availableCopies) > 0));
       setAvailableExamSheets(examSheets.filter((examSheet) => Number(examSheet.availableCopies) > 0));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load borrowers and books.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     }
   }
 
@@ -1988,7 +1988,7 @@ function App() {
       setSuccess(t("accountCreated"));
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to save the patron portal account.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -2017,7 +2017,7 @@ function App() {
         setSuccess(`${t("scanReturned")} ${result.title} · ${result.borrowerName}`);
         await load();
       } catch (err) {
-        setError(err instanceof Error ? err.message : t("barcodeNotFound"));
+        setError(safeErrorMessage(err, t("barcodeNotFound")));
       }
     }
   }
@@ -2049,7 +2049,7 @@ function App() {
       const url = storedUrl || URL.createObjectURL(await download(`/media/${record.id}/file`));
       setMediaPreview({ title: toText(record.title), type, url });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to open media.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     }
   }
 
@@ -2066,7 +2066,7 @@ function App() {
       setSelectedIds([]);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to delete selected records.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -2126,7 +2126,7 @@ function App() {
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("unableToExportRecords"));
+      setError(safeErrorMessage(err, t("unableToExportRecords")));
     }
   }
 
@@ -2188,7 +2188,7 @@ function App() {
         ? ` ${t("bulkOnboardingSmsWarning", { count: onboardingSmsFailures })}` : ""}`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to import this file.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -2211,7 +2211,7 @@ function App() {
       setForm({});
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to add custom field.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -2222,7 +2222,7 @@ function App() {
       await api.delete(`/custom-fields/${id}`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to remove this field.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     }
   }
 
@@ -2251,7 +2251,7 @@ function App() {
       setSuccess(t("borrowSuccess"));
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to create loan.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     } finally {
       setBusy(false);
     }
@@ -2269,7 +2269,7 @@ function App() {
       await request("/media/upload", { method: "POST", body: data });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to upload media.");
+      setError(safeErrorMessage(err, t("apiRequestFailed")));
     }
   }
 
@@ -2282,7 +2282,7 @@ function App() {
       await load();
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("unableToAddVideo"));
+      setError(safeErrorMessage(err, t("unableToAddVideo")));
       return false;
     } finally {
       setBusy(false);
@@ -2679,7 +2679,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         }
         if (mediaResults) setMedia(mediaResults);
       }).catch((cause: unknown) => {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline"));
+        if (!cancelled) setError(safeErrorMessage(cause, t("apiOffline")));
       }).finally(() => {
         if (cancelled) return;
         setLoading((state) => ({
@@ -2698,7 +2698,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
     void api.get<string[]>("/books/categories").then((categories) => {
       if (!cancelled) setBookCategories(categories);
     }).catch((cause: unknown) => {
-      if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline"));
+      if (!cancelled) setError(safeErrorMessage(cause, t("apiOffline")));
     });
     return () => { cancelled = true; };
   }, [tab, t]);
@@ -2710,13 +2710,13 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       if (tab === "dashboard" || tab === "loans") {
         setLoading((state) => ({ ...state, loans: true }));
         loaders.push(api.get<Row[]>("/portal/loans").then((result) => { if (!cancelled) setLoans(result); })
-          .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline")); })
+          .catch((cause: unknown) => { if (!cancelled) setError(safeErrorMessage(cause, t("apiOffline"))); })
           .finally(() => { if (!cancelled) setLoading((state) => ({ ...state, loans: false })); }));
       }
       if (tab === "catalog" || tab === "reservations") {
         setLoading((state) => ({ ...state, reservations: true }));
         loaders.push(api.get<PortalReservation[]>("/portal/reservations").then((result) => { if (!cancelled) setReservations(result); })
-          .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline")); })
+          .catch((cause: unknown) => { if (!cancelled) setError(safeErrorMessage(cause, t("apiOffline"))); })
           .finally(() => { if (!cancelled) setLoading((state) => ({ ...state, reservations: false })); }));
       }
       await Promise.all(loaders);
@@ -2741,7 +2741,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
         setMedia(mediaResults);
         setVideoReservationNotifications(videoNotifications);
       } catch (cause) {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : t("apiOffline"));
+        if (!cancelled) setError(safeErrorMessage(cause, t("apiOffline")));
       }
     };
     void refreshNotifications();
@@ -2907,7 +2907,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       setReservations(await api.get<PortalReservation[]>("/portal/reservations"));
       setSuccess(t("reservationRequested"));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("reservationFailed"));
+      setError(safeErrorMessage(cause, t("reservationFailed")));
     } finally {
       setBusyReservation("");
     }
@@ -2921,7 +2921,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       setReservations(await api.get<PortalReservation[]>("/portal/reservations"));
       setSuccess(t("reservationCancelled"));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("reservationFailed"));
+      setError(safeErrorMessage(cause, t("reservationFailed")));
     } finally {
       setBusyReservation("");
     }
@@ -2950,7 +2950,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       setPasswordVisibility({ current: false, next: false, confirm: false });
       setSuccess(t("passwordChanged"));
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "";
+      const message = safeErrorMessage(cause, t("apiRequestFailed"));
       setPasswordError(message === "Current password is incorrect." ? t("currentPasswordIncorrect")
         : message === "The new password must differ from the current password." ? t("passwordSame")
           : message || t("passwordChangeFailed"));
@@ -3000,7 +3000,7 @@ function SelfServicePortal({ user, libraryName, logoUrl, darkMode, onToggleTheme
       const url = storedUrl || URL.createObjectURL(await download(`/media/${item.id}/file`));
       setPreview({ title: toText(item.title), type, url });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("mediaUnavailable"));
+      setError(safeErrorMessage(cause, t("mediaUnavailable")));
     }
   }
 
@@ -3636,7 +3636,7 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
     void api.get<BorrowerRow[]>(`/patrons${patronType ? `?type=${patronType}` : ""}`).then((result) => {
       if (!cancelled) setPatrons(result.filter((patron) => patron.active !== false));
     }).catch((cause: unknown) => {
-      if (!cancelled) onLookupError(cause instanceof Error ? cause.message : t("unableToLoadBorrowers"));
+      if (!cancelled) onLookupError(safeErrorMessage(cause, t("unableToLoadBorrowers")));
     });
     return () => { cancelled = true; };
   }, [isBorrowerSelectionPage, page, onLookupError, t]);
@@ -3653,7 +3653,7 @@ function DataPage({ page, records, loading, query, setQuery, statusFilter, setSt
     void api.get<Row[]>(`/loans?${params}`).then((result) => {
       if (!cancelled) setPatronLoans(result);
     }).catch((cause: unknown) => {
-      if (!cancelled) onLookupError(cause instanceof Error ? cause.message : t("unableToLoadBorrowerLoans"));
+      if (!cancelled) onLookupError(safeErrorMessage(cause, t("unableToLoadBorrowerLoans")));
     }).finally(() => {
       if (!cancelled) setPatronLoansLoading(false);
     });
@@ -3898,7 +3898,7 @@ function BorrowingSummaryPage({ t }: { t: (key: string) => string }) {
       setRows(result.rows);
       setMonths(result.months);
     }).catch((cause: unknown) => {
-      if (!cancelled) setError(cause instanceof Error ? cause.message : t("borrowerSummaryLoadFailed"));
+      if (!cancelled) setError(safeErrorMessage(cause, t("borrowerSummaryLoadFailed")));
     }).finally(() => {
       if (!cancelled) setLoading(false);
     });
@@ -4039,17 +4039,10 @@ const DEFAULT_LOCAL_OPERATIONS_SETTINGS: LocalOperationsSettings = {
   timezone: "Africa/Addis_Ababa",
 };
 
-function readLocalOperationsSettings(): LocalOperationsSettings {
-  const stored = localStorage.getItem("library-operations-settings");
-  if (!stored) return { ...DEFAULT_LOCAL_OPERATIONS_SETTINGS };
-  let value: unknown;
-  try {
-    value = JSON.parse(stored) as unknown;
-  } catch {
-    return { ...DEFAULT_LOCAL_OPERATIONS_SETTINGS };
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) return { ...DEFAULT_LOCAL_OPERATIONS_SETTINGS };
-  const source = value as Partial<LocalOperationsSettings>;
+function normalizeOperationsSettings(value: unknown): LocalOperationsSettings {
+  const source = value && typeof value === "object" && !Array.isArray(value)
+    ? value as Partial<LocalOperationsSettings>
+    : {};
   const readNumber = (key: "defaultLoanDays" | "maxActiveLoans" | "gracePeriodDays", min: number, max: number) => {
     const candidate = source[key];
     return typeof candidate === "number" && Number.isInteger(candidate) && candidate >= min && candidate <= max
@@ -4094,7 +4087,7 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
   onNavigate: (page: Page) => void;
 }) {
   const [draft, setDraft] = useState(settings);
-  const [operations, setOperations] = useState<LocalOperationsSettings>(readLocalOperationsSettings);
+  const [operations, setOperations] = useState<LocalOperationsSettings>({ ...DEFAULT_LOCAL_OPERATIONS_SETTINGS });
   const [operationsStatus, setOperationsStatus] = useState("");
   const [operationsError, setOperationsError] = useState("");
   const [settingsStatus, setSettingsStatus] = useState("");
@@ -4108,6 +4101,26 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
   const settingsTabs = ["general", "borrowing", "interface", "notifications", "security"] as const;
   const [activeSettingsTab, setActiveSettingsTab] = useState<(typeof settingsTabs)[number]>("general");
   const settingsTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  useEffect(() => {
+    let active = true;
+    void api.get<unknown>("/admin/operations-settings").then((response) => {
+      if (!active) return;
+      const source = response && typeof response === "object" ? response as Record<string, unknown> : {};
+      const legacySettings = localStorage.getItem("library-operations-settings");
+      let legacyValue: unknown;
+      try {
+        legacyValue = legacySettings ? JSON.parse(legacySettings) as unknown : undefined;
+      } catch {
+        legacyValue = undefined;
+      }
+      setOperations(normalizeOperationsSettings(
+        source.configured === false && legacyValue ? legacyValue : response,
+      ));
+    }).catch(() => {
+      if (active) setOperationsError(t("apiRequestFailed"));
+    });
+    return () => { active = false; };
+  }, [t]);
   useEffect(() => {
     setDraft(settings);
     const keys = new Set([...Object.keys(settings.englishText), ...Object.keys(settings.amharicText), ...Object.keys(settings.omText)]);
@@ -4153,25 +4166,31 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
     if (await onSave({ ...draft, englishText, amharicText, omText })) setSettingsStatus(t("settingsSaved"));
   }
 
-  function saveOperations(event: FormEvent) {
+  async function saveOperations(event: FormEvent) {
     event.preventDefault();
     setOperationsError("");
+    setOperationsStatus("");
     try {
-      localStorage.setItem("library-operations-settings", JSON.stringify(operations));
+      const saved = await api.put<unknown>("/admin/operations-settings", operations);
+      setOperations(normalizeOperationsSettings(saved));
       setOperationsStatus(t("localPreferencesSaved"));
     } catch (cause) {
-      setOperationsError(cause instanceof Error ? cause.message : t("settingsSaveFailed"));
+      setOperationsError(safeErrorMessage(cause, t("settingsSaveFailed")));
     }
   }
 
-  function resetOperations() {
-    setOperations({ ...DEFAULT_LOCAL_OPERATIONS_SETTINGS });
+  async function resetOperations() {
+    const previous = operations;
+    const defaults = { ...DEFAULT_LOCAL_OPERATIONS_SETTINGS };
+    setOperations(defaults);
     setOperationsError("");
+    setOperationsStatus("");
     try {
-      localStorage.setItem("library-operations-settings", JSON.stringify(DEFAULT_LOCAL_OPERATIONS_SETTINGS));
+      await api.put("/admin/operations-settings", defaults);
       setOperationsStatus(t("settingsReset"));
     } catch (cause) {
-      setOperationsError(cause instanceof Error ? cause.message : t("settingsSaveFailed"));
+      setOperationsError(safeErrorMessage(cause, t("settingsSaveFailed")));
+      setOperations(previous);
     }
   }
 
@@ -4198,7 +4217,7 @@ function SettingsPage({ fields, loading, t, settings, libraryName, busy, onSave,
       const logoUrl = await onUploadLogo(file);
       setDraft((current) => ({ ...current, logoUrl }));
     } catch (error) {
-      setLogoUploadError(error instanceof Error ? error.message : t("logoUploadError"));
+      setLogoUploadError(safeErrorMessage(error, t("logoUploadError")));
     }
   }
 

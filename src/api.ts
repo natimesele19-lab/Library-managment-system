@@ -1,6 +1,8 @@
+import i18n from "./i18n";
+
 export type ApiRecord = Record<string, unknown> & { id: string };
 
-const configuredApiUrl = (import.meta.env.VITE_API_URL?.trim() || "https://library-backend-c7zn.onrender.com").replace(/\/+$/, "");
+const configuredApiUrl = (import.meta.env.VITE_API_URL?.trim() || "").replace(/\/+$/, "");
 const API_BASE = /\/api$/i.test(configuredApiUrl) ? configuredApiUrl : `${configuredApiUrl}/api`;
 const CACHE_PREFIX = "library-cache-v1:";
 const QUEUE_KEY = "library-offline-queue-v1";
@@ -86,7 +88,7 @@ function writeQueue(queue: QueuedAction[]): void {
   try {
     localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
   } catch {
-    throw new Error("Unable to save this action for offline sync. Free some browser storage and try again.");
+    throw new Error(i18n.t("offlineQueueStorageFull"));
   }
 }
 
@@ -152,11 +154,19 @@ function isQueueable(path: string): boolean {
 }
 
 function queueAction(path: string, data: unknown): Record<string, unknown> {
+  if (containsCredential(data)) throw new Error(i18n.t("offlineCredentialAction"));
   const id = `offline-${crypto.randomUUID()}`;
   const action = { id, userId: currentUserId(), path, data };
   writeQueue([...readQueue(), action]);
   if (path === "/patrons") return { ...(data as Record<string, unknown>), id, active: true, offlinePending: true };
   return { id, offlinePending: true };
+}
+
+function containsCredential(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(containsCredential);
+  return Object.entries(value).some(([key, child]) =>
+    /password|passcode|pin|otp|verification.?code|token|secret/i.test(key) || containsCredential(child));
 }
 
 function pendingRecords(path: string, records: Record<string, unknown>[]): Record<string, unknown>[] {
@@ -236,17 +246,41 @@ async function fetchApi(path: string, options: RequestInit): Promise<Response> {
     const tenantId = localStorage.getItem(ACTIVE_TENANT_KEY);
     if (tenantId) headers.set("X-Tenant-Id", tenantId);
     return await fetch(url, { ...options, headers });
-  } catch (cause) {
-    const method = options.method || "GET";
-    let endpoint: string;
-    try {
-      const parsedUrl = new URL(url);
-      endpoint = `${parsedUrl.origin}${parsedUrl.pathname}`;
-    } catch {
-      endpoint = API_BASE;
+  } catch {
+    throw new Error(i18n.t("apiOffline"));
+  }
+}
+
+function safeApiError(status: number, body: unknown): Error {
+  const errorCode = body && typeof body === "object" && "errorCode" in body
+    ? (body as { errorCode?: unknown }).errorCode
+    : undefined;
+  const messages: Record<string, string> = {
+    LOAN_LIMIT_REACHED: "loanLimitReached",
+    LOAN_TERM_EXCEEDED: "loanTermExceeded",
+  };
+  const translation = typeof errorCode === "string" ? messages[errorCode] : undefined;
+  if (import.meta.env.DEV) console.warn(`[API] Request failed with status ${status}.`);
+  return new Error(translation ? i18n.t(translation) : i18n.t("apiRequestFailed"));
+}
+
+export function safeErrorMessage(cause: unknown, fallback: string): string {
+  if (cause instanceof Error) {
+    const message = cause.message.trim();
+    if (message && !/(https?:\/\/|\/api\/|onrender\.com|cloudflare|cors|prisma|P\d{4}|database|sql|stack trace|ECONN|ERR_|at\s+\S+\s+\()/i.test(message)) {
+      return message;
     }
-    console.error(`[API] Network request failed: ${method} ${endpoint}`, cause);
-    throw new Error(`Could not reach the library API at ${endpoint}. Confirm the server is running and allows this frontend origin.`);
+  }
+  return fallback;
+}
+
+function invalidateCache(paths: string[]): void {
+  for (const path of paths) {
+    try {
+      localStorage.removeItem(`${cachePrefix()}${encodeURIComponent(path)}`);
+    } catch {
+      // Cache invalidation must not turn a successful server write into a failed save.
+    }
   }
 }
 
@@ -257,19 +291,17 @@ export async function request<T>(path: string, options: RequestInit = {}, allowQ
     if (cached !== undefined) return pendingRecords(path, Array.isArray(cached) ? cached as Record<string, unknown>[] : []) as T;
     const fallback = emptyResponse(path);
     if (fallback !== undefined) return fallback as T;
-    throw new Error("No cached data is available for this view while offline.");
+    throw new Error(i18n.t("apiOffline"));
   }
   if (allowQueue && method === "POST" && isQueueable(path) && !navigator.onLine) {
     return queueAction(path, JSON.parse(String(options.body || "{}"))) as T;
   }
-  const token = localStorage.getItem("library-token");
   const headers = new Headers(options.headers);
   if (!(options.body instanceof FormData) && options.body) headers.set("Content-Type", "application/json");
-  if (token) headers.set("Authorization", `Bearer ${token}`);
 
   let response: Response;
   try {
-    response = await fetchApi(path, { ...options, headers });
+    response = await fetchApi(path, { ...options, headers, credentials: "include" });
   } catch (cause) {
     if (method === "GET") {
       const cached = filterCached(path);
@@ -286,18 +318,20 @@ export async function request<T>(path: string, options: RequestInit = {}, allowQ
   }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    console.error(`[API] Request returned ${response.status}: ${options.method || "GET"} ${path}`, body);
     if (method === "GET" && response.status >= 500) {
       const cached = filterCached(path);
       if (cached !== undefined) return pendingRecords(path, Array.isArray(cached) ? cached as Record<string, unknown>[] : []) as T;
       const fallback = emptyResponse(path);
       if (fallback !== undefined) return fallback as T;
     }
-    throw new Error(body.error || `Request failed (${response.status})`);
+    throw safeApiError(response.status, body);
   }
   if (method === "GET") {
     writeCache(path, body);
     if (Array.isArray(body)) return pendingRecords(path, body as Record<string, unknown>[]) as T;
+  }
+  if (method !== "GET") {
+    invalidateCache([path, "/public/settings", "/admin/settings", "/admin/operations-settings"]);
   }
   return body as T;
 }
@@ -336,14 +370,10 @@ function getStale<T>(path: string, onUpdate: (value: T) => void, onError?: (erro
 }
 
 export async function download(path: string): Promise<Blob> {
-  const token = localStorage.getItem("library-token");
-  const response = await fetchApi(path, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
+  const response = await fetchApi(path, { credentials: "include" });
   if (!response.ok) {
-    console.error(`[API] Download returned ${response.status}: GET ${path}`);
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.error || `Request failed (${response.status})`);
+    throw safeApiError(response.status, body);
   }
   return response.blob();
 }

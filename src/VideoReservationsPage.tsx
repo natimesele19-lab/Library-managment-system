@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { CalendarDays, Check, Download, Pencil, Plus, Printer, Trash2, X } from "lucide-react";
-import { api } from "./api";
+import { api, safeErrorMessage } from "./api";
 import { DatePickerInput, ethiopianDateToGregorian, formatEthiopianDate } from "./EthiopianDateInput";
 
 type VideoSection = { id: string; grade: number; name: string; isActive: boolean };
@@ -90,7 +90,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
       if (isAdmin) tasks.push(api.get<VideoReservation[]>("/video-reservations?status=PENDING").then((items) => setPendingApprovalCount(items.length)));
       await Promise.all(tasks);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("videoReservationsLoadFailed"));
+      setError(safeErrorMessage(cause, t("videoReservationsLoadFailed")));
     } finally {
       setLoading(false);
     }
@@ -104,7 +104,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
     void api.get<VideoTeacher[]>("/video-reservations/teachers").then((result) => {
       if (active) setTeachers(result);
     }).catch((cause: unknown) => {
-      if (active) setError(cause instanceof Error ? cause.message : t("videoReservationsLoadFailed"));
+      if (active) setError(safeErrorMessage(cause, t("videoReservationsLoadFailed")));
     });
     return () => { active = false; };
   }, [isAdmin, t]);
@@ -119,7 +119,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
     void api.get<Availability[]>(`/video-reservations/availability?${params.toString()}`).then((result) => {
       if (active) setAvailability(result);
     }).catch((cause: unknown) => {
-      if (active) setError(cause instanceof Error ? cause.message : t("videoAvailabilityLoadFailed"));
+      if (active) setError(safeErrorMessage(cause, t("videoAvailabilityLoadFailed")));
     });
     return () => { active = false; };
   }, [draft.ethiopianDate, draft.grade, t]);
@@ -160,7 +160,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
       setSuccess(t(editing ? "videoReservationUpdated" : "videoReservationSubmitted"));
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("videoReservationSaveFailed"));
+      setError(safeErrorMessage(cause, t("videoReservationSaveFailed")));
     } finally {
       setBusy(false);
     }
@@ -188,7 +188,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
       setSuccess(t(status === "CANCELLED" ? "videoReservationCancelled" : "videoReservationCompleted"));
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("videoReservationSaveFailed"));
+      setError(safeErrorMessage(cause, t("videoReservationSaveFailed")));
     } finally {
       setBusy(false);
     }
@@ -203,7 +203,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
       setSuccess(t(status === "APPROVED" ? "videoReservationApproved" : "videoReservationRejected"));
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("videoReservationSaveFailed"));
+      setError(safeErrorMessage(cause, t("videoReservationSaveFailed")));
     } finally {
       setBusy(false);
     }
@@ -218,7 +218,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
       setSuccess(t("videoReservationDeleted"));
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("videoReservationSaveFailed"));
+      setError(safeErrorMessage(cause, t("videoReservationSaveFailed")));
     } finally {
       setBusy(false);
     }
@@ -234,7 +234,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
       await loadSections();
       setSuccess(t("videoSectionAdded"));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("videoSectionSaveFailed"));
+      setError(safeErrorMessage(cause, t("videoSectionSaveFailed")));
     } finally {
       setBusy(false);
     }
@@ -247,7 +247,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
       await api.patch(`/grade-sections/${section.id}`, data);
       await loadSections();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("videoSectionSaveFailed"));
+      setError(safeErrorMessage(cause, t("videoSectionSaveFailed")));
     } finally {
       setBusy(false);
     }
@@ -261,7 +261,7 @@ export function VideoReservationsPage({ isAdmin, user }: {
       await api.delete(`/grade-sections/${section.id}`);
       await loadSections();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("videoSectionSaveFailed"));
+      setError(safeErrorMessage(cause, t("videoSectionSaveFailed")));
     } finally {
       setBusy(false);
     }
